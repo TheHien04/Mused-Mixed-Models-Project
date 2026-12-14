@@ -22,3 +22,10 @@ _freeze/
 *.log
 *.out
 *.toc
+
+# Earlier drafts and supporting notes kept locally
+/MUSED_M1_M5_Equations.md
+/MUSED_cortisol_M1_M5.qmd
+/MUSED_two_questions_compact.qmd
+/R_Packages_Minimal_Code_GLMM.md
+/mused_modeling_20261213_v1.pdf

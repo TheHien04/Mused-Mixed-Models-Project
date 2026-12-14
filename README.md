@@ -59,7 +59,7 @@ The report uses 999 parametric-bootstrap replicates for each of four random-slop
 
 ## Authors and teaching
 
-- **Project authors:** The Hien and Nguyễn Anh Khôi
+- **Project authors:** Nguyen The Hien and Nguyễn Anh Khôi
 - **Instructor:** S. Nghiêm Hoàng Linh, Senior Lecturer, School of Mathematics and Statistics, Faculty of Science, The University of Sydney, Australia
 
 This is a course project and a secondary analysis of the MUSED study data. Its findings should be interpreted in light of the study design and the limitations described in the report.
