@@ -1,0 +1,201 @@
+---
+title: "MUSED 02 — Mixed models, inference và validation"
+subtitle: "Từ câu hỏi nghiên cứu đến LMM/GLMM và dự đoán ngoài mẫu"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    code-tools: true
+    code-copy: true
+    code-overflow: wrap
+    embed-resources: true
+execute:
+  warning: true
+  message: false
+editor: source
+---
+
+## Mục tiêu của notebook
+
+Notebook này tiếp tục từ [MUSED 01 — Data and EDA](MUSED_01_Data_and_EDA.qmd). Các chunk mô hình lấy code trực tiếp từ `fit_MUSED_models.R`, nên có thể đọc và chạy theo từng phần mà không tạo hai bản code. Trong RStudio, chọn **Run All** để chạy từ trên xuống; các biểu đồ sẽ xuất hiện ở tab **Plots**. Chọn **Render** để tạo báo cáo HTML hoàn chỉnh.
+
+Đây là phân tích lại dữ liệu để học phương pháp mixed models. Bộ dữ liệu nghiên cứu stress hằng ngày và cortisol ở phụ nữ mắc trầm cảm nặng; các biến chẩn đoán lo âu không phải thang triệu chứng lo âu đo lặp trước–sau.
+
+## Câu hỏi nghiên cứu
+
+**Câu hỏi chính:** thay đổi Pre–Post của distress/burden có khác nhau giữa nhóm trị liệu âm nhạc + TAU và nhóm TAU không?
+
+**Câu hỏi phụ:** thay đổi Pre–Post của cortisol có khác nhau giữa hai nhóm khi đã điều chỉnh thời gian kể từ lúc thức dậy không?
+
+Trong cả hai câu hỏi, hệ số quan tâm là **group × phase**. Nó so sánh mức thay đổi Pre–Post ở nhóm âm nhạc với mức thay đổi Pre–Post ở nhóm đối chứng.
+
+## Cấu trúc lặp và công thức mô hình
+
+Các phép đo lồng nhau theo **lần đo trong ngày → ngày trong người → người tham gia**. `time_moment` và `day_in_phase` được đưa vào như fixed effects; participant và participant-day có random intercept. Random slope `post01` cho phép mỗi người có mức Pre–Post khác nhau.
+
+### Burden: LMM Gaussian
+
+```{r}
+burden ~ group_label * phase + time_moment + day_in_phase +
+  (1 + post01 | id) + (1 | day_id)
+```
+
+- `group_label`, `phase` và `group_label:phase`: so sánh khoa học chính.
+- `(1 + post01 | id)`: mức nền và thay đổi Pre–Post riêng theo người.
+- `(1 | day_id)`: các lần đo trong cùng một ngày có thể giống nhau hơn.
+
+### Cortisol: Gamma GLMM và lognormal LMM
+
+```{r}
+cortisol ~ group_label * phase + splines::ns(rt_hours, df = 3) +
+  day_in_phase + (1 + post01 | id) + (1 | day_id)
+
+log(cortisol) ~ group_label * phase + splines::ns(rt_hours, df = 3) +
+  day_in_phase + (1 + post01 | id) + (1 | day_id)
+```
+
+Cortisol dương và lệch phải. Gamma dùng log link; lognormal fit LMM cho `log(cortisol)`. Hai ứng viên được so sánh bằng dự đoán ngoài mẫu trên thang cortisol gốc, không bằng AIC giữa hai likelihood ở hai thang khác nhau.
+
+## Chuẩn bị và chạy mô hình
+
+Nếu máy chưa cài các package cần thiết, chạy chunk này một lần:
+
+```{r}
+#| eval: false
+install.packages(c("lme4", "ggplot2", "knitr", "reformulas"))
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.width = 9, fig.height = 5,
+                      fig.align = "center", out.width = "100%")
+
+project_candidates <- unique(c(
+  normalizePath(getwd(), mustWork = FALSE),
+  normalizePath(file.path(getwd(), "Project", "MUSED-Study-Dataset"), mustWork = FALSE)
+))
+project_hits <- project_candidates[dir.exists(file.path(project_candidates, "dataverse_files"))]
+if (!length(project_hits)) {
+  stop("Mở MUSED-Study-Dataset.Rproj trong RStudio rồi chạy lại notebook này.")
+}
+project_dir <- normalizePath(project_hits[1], mustWork = TRUE)
+derived_dir <- file.path(project_dir, "derived")
+library(lme4)
+knitr::read_chunk(file.path(project_dir, "fit_MUSED_models.R"))
+```
+
+Các chunk bên dưới lấy code trực tiếp từ `fit_MUSED_models.R` qua `knitr::read_chunk()`. Vì vậy notebook hiển thị và chạy từng phần code thật, còn file `.R` và `.qmd` không phải hai bản copy dễ lệch nhau. Chạy lần lượt từ trên xuống. Chunk validation có thể mất vài phút.
+
+```{r analysis-setup, cache=FALSE}
+```
+
+```{r model-fitting, cache=FALSE}
+```
+
+```{r validation-functions}
+```
+
+```{r run-validation, cache=FALSE}
+```
+
+```{r diagnostics-and-report, cache=FALSE}
+```
+
+## So sánh random effects
+
+So sánh random-intercept với random-slope candidates bằng AIC, hội tụ/singularity và approximate likelihood-ratio test. Phương sai bằng 0 nằm trên biên không gian tham số, nên LRT là thông tin hỗ trợ chứ không phải tiêu chí duy nhất.
+
+```{r random-structure}
+random_structure <- read.csv(file.path(derived_dir, "MUSED_random_structure_comparison.csv"),
+                             check.names = FALSE)
+knitr::kable(random_structure, digits = 3,
+             caption = "So sánh random-intercept và random-slope candidates")
+```
+
+## Interaction và cách diễn giải
+
+Burden được báo cáo trên thang điểm gốc. Với cortisol, exponentiate hệ số interaction để có **ratio of ratios**: tỷ số thay đổi tương đối Pre–Post của nhóm âm nhạc so với đối chứng. Giá trị 1 tương ứng không có khác biệt tương đối.
+
+```{r interaction-results}
+interaction_table <- read.csv(file.path(derived_dir, "MUSED_interaction_results.csv"),
+                              check.names = FALSE)
+knitr::kable(interaction_table, digits = 3,
+             caption = "Ước lượng group × phase, khoảng tin cậy 95% và likelihood-ratio test")
+```
+
+Đọc estimate và khoảng tin cậy trước p-value. Khoảng tin cậy chứa 0 trên thang điểm burden (hoặc chứa 1 trên thang ratio) nghĩa là dữ liệu vẫn tương thích với cả hướng có lợi, không khác biệt và hướng ngược lại ở mức bất định của mô hình.
+
+## Biểu đồ mô hình và chẩn đoán
+
+```{r model-plots, echo=FALSE, out.width="100%"}
+knitr::include_graphics(file.path(derived_dir, "figures", c(
+  "model-adjusted-trajectories.png",
+  "model-interaction-effects.png",
+  "model-burden-missingness.png"
+)))
+```
+
+Các điểm/vạch trong biểu đồ effect cho thấy ước lượng và độ bất định; biểu đồ không thay thế bảng hệ số. Missingness GLMM là chẩn đoán mẫu thiếu được quan sát, không thể chứng minh MAR và không phải sensitivity analysis cho outcome.
+
+```{r diagnostics, echo=FALSE, out.width="100%"}
+knitr::include_graphics(file.path(derived_dir, "figures", c(
+  "model-diagnostics-burden-residuals.png",
+  "model-diagnostics-burden-qq.png",
+  "model-diagnostics-cortisol-gamma-residuals.png",
+  "model-diagnostics-cortisol-gamma-qq.png",
+  "model-diagnostics-cortisol-lognormal-residuals.png",
+  "model-diagnostics-cortisol-lognormal-qq.png"
+)))
+```
+
+Residual-vs-fitted giúp tìm xu hướng còn sót hoặc độ phân tán thay đổi; Q–Q plot giúp phát hiện lệch chuẩn lớn. Đây là kiểm tra để nhóm xem và giải thích, không phải một nút tự động xác nhận mô hình đúng.
+
+## Validation: người mới và người đã có dữ liệu
+
+Với burden, 5-fold CV giữ toàn bộ phép đo của một `id` trong cùng fold để dự đoán người mới. Validation người đã biết giữ nguyên một participant-day để đánh giá dự đoán ngày mới từ các ngày khác của cùng người. Coverage 95% là tỷ lệ kết quả giữ lại nằm trong prediction interval danh nghĩa 95%.
+
+```{r burden-validation}
+burden_validation <- read.csv(file.path(derived_dir, "MUSED_burden_validation.csv"),
+                              check.names = FALSE)
+knitr::kable(burden_validation, digits = 3,
+             caption = "Burden prediction: RMSE/MAE nhỏ hơn thường tốt hơn; coverage gần 0.95 là calibration mong đợi")
+```
+
+Với cortisol, cùng folds theo người được dùng cho Gamma và lognormal. Sai số được tính trên thang cortisol gốc.
+
+```{r cortisol-validation}
+cortisol_validation <- read.csv(file.path(derived_dir, "MUSED_cortisol_cv_comparison.csv"),
+                                check.names = FALSE)
+knitr::kable(cortisol_validation, digits = 3,
+             caption = "So sánh dự đoán cortisol ngoài mẫu trên thang đo gốc")
+```
+
+Không chọn mô hình chỉ vì RMSE khác nhau một lượng nhỏ; cần xem thêm prediction intervals, residual plots, convergence và câu hỏi khoa học.
+
+## Missingness và giới hạn kết luận
+
+```{r missingness-rates}
+missing_rates <- read.csv(file.path(derived_dir, "MUSED_burden_missingness_rates.csv"))
+knitr::kable(missing_rates, digits = 3,
+             caption = "Tỷ lệ burden thiếu quan sát được; CI bootstrap resample người trong từng nhóm")
+```
+
+Trong dữ liệu này, burden thiếu nhiều hơn ở Post, đặc biệt ở nhóm âm nhạc. Missingness model có interaction LRT không có ý nghĩa thống kê và khoảng bất định rất rộng; không được diễn giải là bằng chứng hai nhóm có missingness như nhau. Cần kiểm tra thang burden/mã 100–101 trong data dictionary và làm sensitivity analysis trước kết luận nhân quả mạnh.
+
+## Liên hệ kiến thức course
+
+| Khái niệm | Áp dụng trong MUSED |
+|---|---|
+| Fixed effects | Nhóm điều trị, Pre/Post, moment, ngày trong phase |
+| Random intercept | Mức nền khác nhau giữa participant và participant-day |
+| Random slope | Mức thay đổi Pre–Post khác nhau giữa người |
+| Nested data | Lần đo trong ngày, ngày trong người |
+| Interaction | `group × phase` là khác biệt trong thay đổi |
+| LMM / GLMM | Gaussian cho burden; Gamma-log và lognormal cho cortisol |
+| Validation | Tách người mới khỏi ngày mới của người đã biết |
+
+### Hạn chế khoa học
+
+- Kết quả chính là daily burden/distress và cortisol, không phải một thang lo âu đo lặp.
+- Missing outcomes không được nội suy trong pipeline; giả định MAR không thể kiểm tra chỉ bằng một kiểm định missingness.
+- Project là phân tích lại phục vụ môn học; cần nêu mô hình khác bài báo gốc và không tuyên bố phát hiện điều trị mới.

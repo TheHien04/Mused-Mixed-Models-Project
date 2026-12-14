@@ -1,0 +1,1520 @@
+---
+title: "MUSED — cortisol, biến thiên cá nhân và mối liên hệ với burden"
+subtitle: "Phân tích mixed-effects có xét cấu trúc đo lặp"
+lang: vi
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    code-tools: true
+    code-copy: true
+    code-overflow: wrap
+    embed-resources: true
+execute-dir: file
+execute:
+  warning: true
+  message: false
+  echo: true
+  cache: false
+editor: source
+---
+
+## Câu hỏi nghiên cứu
+
+1. **Hiệu quả trung bình và khác biệt cá nhân:** nhóm trị liệu âm nhạc + TAU thay đổi cortisol từ **Pre** sang **Post** khác nhóm TAU ra sao? Mức thay đổi có khác nhau giữa người tham gia không, và mức độ nào có thể suy rộng từ mẫu nghiên cứu?
+2. **Liên hệ cortisol–burden:** ở cùng người, cùng ngày và cùng thời điểm đo, cortisol và momentary burden có liên hệ thống kê không? Ta tách liên hệ *trong một người* khỏi khác biệt *giữa những người*.
+
+MUSED là thử nghiệm ngẫu nhiên ở 102 phụ nữ mắc trầm cảm nặng. Phân nhóm ngẫu nhiên hỗ trợ suy luận về **hiệu quả trung bình của phân nhóm điều trị trong quần thể nghiên cứu**, với giả định mô hình và dữ liệu thiếu phù hợp; nó không tự làm mẫu đại diện cho mọi người mắc trầm cảm. Cortisol và burden là chỉ dấu stress/EMA, không phải thang đo lo âu trực tiếp. [Bài báo MUSED](https://doi.org/10.1002/smi.70026) · [Dataset](https://doi.org/10.11588/DATA/L9TEVQ).
+
+**Thứ tự diễn giải:** mô hình cortisol gọn, định trước (chỉ điều chỉnh thời gian lấy mẫu và ngày trong phase) là phân tích chính. M1–M3 so cấu trúc random trên mẫu chính; M4–M5 thêm covariate và là phân tích độ nhạy. Một số hành vi/đánh giá tức thời có thể thay đổi sau can thiệp, nên điều chỉnh chúng có thể chuyển câu hỏi từ tổng hiệu quả sang hiệu quả sau khi giữ các biến đó cố định. Burden là outcome stress hàng ngày bổ sung; liên hệ cortisol–burden là thăm dò.
+
+## Quy ước so sánh mô hình
+
+- **Jacobian cho log-cortisol LMM:** nếu mô hình Gaussian được fit trên `log(cortisol)`, log-likelihood trên thang cortisol gốc bằng `logLik(log-LMM) - sum(log(cortisol))`. Vì vậy AIC/BIC đã hiệu chỉnh trên thang cortisol gốc bằng AIC/BIC của LMM cộng `2 * sum(log(cortisol))`. Chỉ dùng so sánh này khi hai mô hình có cùng các quan sát; RMSE/MAE được tính từ dự đoán trên thang cortisol gốc nên không cần hiệu chỉnh Jacobian.
+- **ML và REML:** M1–M3 giữ nguyên fixed effects nên dùng REML để so cấu trúc random. Mỗi lần so các fixed-effects khác nhau (M4 backward AIC, hoặc full với reduced khi kiểm định `group × phase`) phải fit cả hai bằng ML. So sánh họ phân phối cortisol cũng dùng ML và cùng hàng dữ liệu.
+- **Biên phương sai random:** báo `isSingular()` và từng ước lượng phương sai/độ lệch chuẩn random. Phương sai gần 0 hoặc ma trận hiệp phương sai suy biến được ghi là boundary; LRT thông thường không đáng tin ở biên nên dùng parametric bootstrap cho các kiểm định variance component.
+- **Suy rộng:** random slope mô tả phân tán thay đổi Pre–Post giữa người; nó không cho biết “hiệu quả điều trị nhân quả riêng” của từng người vì mỗi người chỉ quan sát ở một nhánh. Khoảng tin cậy fixed effect là bất định của hiệu quả trung bình, còn random-slope SD mô tả dị biệt cá nhân.
+
+## Cách chạy trong RStudio
+
+Mở file này rồi bấm **Render** để tạo báo cáo HTML có bảng và biểu đồ. Có thể chọn **Run All** để chạy các chunk lần lượt. Notebook này chứa code R trong chính các chunk; không cần mở hay chạy file `.R` phụ.
+
+Lượt Render có thể mất nhiều phút vì có bootstrap, backward AIC và cross-validation 5-fold cho cả hai outcome. Chạy một lượt từ đầu đến cuối để các bảng/biểu đồ được cập nhật cùng phiên dữ liệu; kết quả hiển thị trực tiếp trong HTML sau khi Render xong.
+
+Nếu thiếu package, chạy chunk cài đặt một lần trong Console.
+
+```{r}
+#| eval: false
+install.packages(c("lme4", "ggplot2", "knitr", "reformulas", "glmmTMB"))
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = TRUE,
+  message = FALSE,
+  fig.width = 9,
+  fig.height = 5.5,
+  fig.align = "center",
+  out.width = "100%"
+)
+
+qmd_path <- tryCatch(knitr::current_input(), error = function(e) "")
+if (is.null(qmd_path) || length(qmd_path) != 1L || is.na(qmd_path) || !nzchar(qmd_path)) {
+  qmd_path <- ""
+}
+
+# `knitr::current_input()` is set by Render, but can be empty when the user
+# clicks Run All in RStudio. In that case, ask RStudio which document is active.
+if (!nzchar(qmd_path) && requireNamespace("rstudioapi", quietly = TRUE) &&
+    isTRUE(rstudioapi::isAvailable())) {
+  qmd_path <- tryCatch(rstudioapi::getActiveDocumentContext()$path,
+                       error = function(e) "")
+}
+
+if (length(qmd_path) == 1L && !is.na(qmd_path) && nzchar(qmd_path) && file.exists(qmd_path)) {
+  solution_dir <- dirname(normalizePath(qmd_path, mustWork = TRUE))
+} else {
+  # Fallback when Run All has no active-document API available. This handles
+  # RStudio starting its Console in ~/ as well as a working directory inside
+  # the project workspace.
+  workspace_roots <- unique(c(getwd(), dirname(getwd()),
+                              file.path(path.expand("~"), "Math Uni Sydney")))
+  candidates <- unique(c(
+    workspace_roots,
+    file.path(workspace_roots, "previous-analyses"),
+    file.path(workspace_roots, "Project Solution"),
+    file.path(workspace_roots, "Project Solution", "previous-analyses")
+  ))
+  matches <- candidates[file.exists(file.path(candidates, "MUSED_cortisol_M1_M5.qmd"))]
+  if (!length(matches)) {
+    stop("Không lấy được đường dẫn QMD. Hãy mở file này trong RStudio rồi chạy lại chunk setup.")
+  }
+  solution_dir <- normalizePath(matches[1], mustWork = TRUE)
+}
+solution_roots <- unique(c(solution_dir, dirname(solution_dir),
+                           dirname(dirname(solution_dir))))
+project_candidates <- unique(c(
+  file.path(solution_roots, "MUSED-Study-Dataset"),
+  file.path(solution_roots, "Project", "MUSED-Study-Dataset")
+))
+project_hits <- project_candidates[dir.exists(file.path(project_candidates, "dataverse_files"))]
+if (!length(project_hits)) stop("Không tìm thấy MUSED-Study-Dataset/dataverse_files.")
+project_dir <- project_hits[1]
+derived_dir <- file.path(project_dir, "derived")
+for (filename in c("MUSED_main_clean.csv", "MUSED_cortisol_clean.csv",
+                   "MUSED_momentary_burden_clean.csv")) {
+  if (!file.exists(file.path(derived_dir, filename))) {
+    stop("Thiếu file đã clean: ", filename, ". Hãy chạy clean_MUSED_data.R trước.")
+  }
+}
+out_dir <- tempdir()
+figure_dir <- file.path(out_dir, "figures")
+dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+
+for (pkg in c("lme4", "ggplot2", "knitr", "reformulas", "glmmTMB")) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    stop("Thiếu package ", pkg, ". Chạy install.packages('", pkg, "') trong Console.")
+  }
+}
+library(lme4)
+library(ggplot2)
+library(glmmTMB)
+```
+
+## 1. Ghép và chuẩn bị dữ liệu
+
+Bảng `main` có một dòng mỗi người; bảng cortisol có nhiều dòng mỗi người. Ta ghép bằng `id`, giữ nguyên các lượt cortisol, kiểm tra group label, xem thiếu dữ liệu và tính lại VIF. Hai biến food/drink bị bỏ theo ngưỡng VIF 4 trong tài liệu nhóm.
+
+```{r data-loading}
+# Read the cleaned main and cortisol tables already created by the project cleaner.
+derived_dir <- file.path(project_dir, "derived")
+main <- read.csv(file.path(derived_dir, "MUSED_main_clean.csv"),
+                 na.strings = c("", "NA"), stringsAsFactors = FALSE)
+cortisol <- read.csv(file.path(derived_dir, "MUSED_cortisol_clean.csv"),
+                     na.strings = c("", "NA"), stringsAsFactors = FALSE)
+burden <- read.csv(file.path(derived_dir, "MUSED_momentary_burden_clean.csv"),
+                   na.strings = c("", "NA"), stringsAsFactors = FALSE)
+
+if (anyDuplicated(main$id)) stop("main must contain one row per participant before joining.")
+if (anyDuplicated(cortisol[c("id", "time_pre_post", "time_day", "time_moment")])) {
+  stop("Duplicate participant/day/moment keys found in cortisol data.")
+}
+if (anyDuplicated(burden[c("id", "time_pre_post", "time_day", "time_moment")])) {
+  stop("Duplicate participant/day/moment keys found in burden data.")
+}
+
+# Follow the proposed main + cortisol merge. Baseline variables from main are
+# retained with *_main suffixes; cortisol-side repeated covariates remain intact.
+merged <- merge(cortisol, main, by = "id", all.x = TRUE,
+                suffixes = c("_cortisol", "_main"), sort = FALSE)
+if (nrow(merged) != nrow(cortisol)) stop("The ID join changed the number of cortisol rows.")
+if (anyNA(merged$group_label_main)) stop("Some cortisol participants did not match main by ID.")
+if (any(as.character(merged$group_label_cortisol) !=
+        as.character(merged$group_label_main), na.rm = TRUE)) {
+  stop("Group labels disagree between main and cortisol after the ID join.")
+}
+# BMI and age occur in both tables. Preserve both source columns, while the
+# model's canonical versions use the covariates from the repeated cortisol file.
+merged$bmi <- merged$bmi_cortisol
+merged$age <- merged$age_cortisol
+age_mismatch_ids <- unique(merged$id[!is.na(merged$age_cortisol) &
+                                     !is.na(merged$age_main) &
+                                     merged$age_cortisol != merged$age_main])
+bmi_mismatch_ids <- unique(merged$id[!is.na(merged$bmi_cortisol) &
+                                     !is.na(merged$bmi_main) &
+                                     merged$bmi_cortisol != merged$bmi_main])
+
+control_label <- "Đối chứng: TAU"
+music_label <- "Trị liệu âm nhạc + TAU"
+group_levels <- c(control_label, music_label)
+phase_levels <- c("Pre", "Post")
+merged$id <- factor(merged$id)
+merged$group_label <- factor(merged$group_label_cortisol, levels = group_levels)
+phase_text <- tolower(trimws(as.character(merged$time_pre_post)))
+merged$phase <- factor(ifelse(phase_text %in% c("pre", "0"), "Pre",
+                              ifelse(phase_text %in% c("post", "1"), "Post", NA_character_)),
+                       levels = phase_levels)
+merged$post01 <- as.integer(merged$phase == "Post")
+merged$time_day <- as.integer(merged$time_day)
+merged$day_in_phase <- factor(ifelse(merged$time_day %in% c(1L, 3L), "Day 1",
+                                     ifelse(merged$time_day %in% c(2L, 4L), "Day 2", NA_character_)),
+                              levels = c("Day 1", "Day 2"))
+merged$day_id <- interaction(merged$id, merged$time_day, drop = TRUE, lex.order = TRUE)
+merged$cortisol <- suppressWarnings(as.numeric(merged$cortisol))
+merged$log_cortisol <- ifelse(merged$cortisol > 0, log(merged$cortisol), NA_real_)
+merged$relativetime <- suppressWarnings(as.numeric(merged$relativetime))
+# Divide by 60 only to put the spline input on a numerically convenient scale;
+# the project does not interpret a linear coefficient or assume the source unit.
+merged$relativetime_scaled <- merged$relativetime / 60
+merged$time_moment_factor <- factor(merged$time_moment)
+
+# Burden is a separate repeated-measures file. Its source coding is 1--101;
+# map the documented range linearly to [0, 1] for the ordered-beta model.
+burden$id <- factor(burden$id)
+burden$time_day <- as.integer(burden$time_day)
+burden$phase_text <- tolower(trimws(as.character(burden$phase)))
+if (any(!is.na(burden$phase_text) & !burden$phase_text %in% c("pre", "post"))) {
+  stop("Unexpected phase labels in burden data.")
+}
+burden$phase <- factor(tools::toTitleCase(burden$phase_text), levels = phase_levels)
+burden$post01 <- as.integer(burden$phase == "Post")
+burden$day_in_phase <- factor(ifelse(burden$time_day %in% c(1L, 3L), "Day 1",
+                                     ifelse(burden$time_day %in% c(2L, 4L), "Day 2", NA_character_)),
+                              levels = c("Day 1", "Day 2"))
+burden$day_id <- interaction(burden$id, burden$time_day, drop = TRUE, lex.order = TRUE)
+burden$group_label <- factor(burden$group_label, levels = group_levels)
+burden$burden <- suppressWarnings(as.numeric(burden$burden))
+burden$time_moment_factor <- factor(burden$time_moment)
+if (any(burden$burden < 1 | burden$burden > 101, na.rm = TRUE)) {
+  stop("Observed burden values fall outside the documented 1--101 scale.")
+}
+burden$burden_01 <- (burden$burden - 1) / 100
+burden_analysis <- burden[stats::complete.cases(
+  burden[c("id", "group_label", "phase", "post01", "day_id", "day_in_phase",
+           "time_moment_factor", "burden_01")]
+), , drop = FALSE]
+burden_analysis$id <- droplevels(burden_analysis$id)
+burden_analysis$day_id <- droplevels(burden_analysis$day_id)
+burden_analysis$time_moment_factor <- factor(burden_analysis$time_moment)
+burden_analysis$music_arm <- as.integer(burden_analysis$group_label == music_label)
+burden_analysis$control_arm <- as.integer(burden_analysis$group_label == control_label)
+
+covariates_11 <- c(
+  "relativetime", "bmi", "age", "contraceptives", "sleeping_quality",
+  "sleeping_problems", "momentary_activity", "momentary_caffeine_intake",
+  "momentary_depression", "momentary_food_intake", "momentary_drink_intake"
+)
+missing_columns <- setdiff(covariates_11, names(merged))
+if (length(missing_columns)) stop("Missing proposed covariates: ", paste(missing_columns, collapse = ", "))
+for (nm in covariates_11) merged[[nm]] <- suppressWarnings(as.numeric(merged[[nm]]))
+
+# Recompute ordinary VIFs on rows complete for all 11 proposed covariates.
+# This matches the numeric coding in the supplied CSVs; the cutoff > 4 follows
+# the teammate's draft and is a working rule, not a universal statistical law.
+vif_data <- merged[stats::complete.cases(merged[covariates_11]), covariates_11, drop = FALSE]
+vif_values <- vapply(covariates_11, function(response) {
+  predictors <- setdiff(covariates_11, response)
+  aux <- stats::lm(stats::reformulate(predictors, response = response), data = vif_data)
+  r_squared <- summary(aux)$r.squared
+  if (is.na(r_squared) || r_squared >= 1) Inf else 1 / (1 - r_squared)
+}, numeric(1))
+vif_table <- data.frame(
+  Covariate = covariates_11,
+  VIF = as.numeric(vif_values),
+  Complete_rows_for_VIF = nrow(vif_data),
+  Retained_at_cutoff_4 = as.numeric(vif_values) <= 4,
+  check.names = FALSE
+)
+covariates_9 <- vif_table$Covariate[vif_table$Retained_at_cutoff_4]
+adjustment_covariates <- setdiff(covariates_9, "relativetime")
+
+required_9 <- unique(c("id", "group_label", "phase", "post01", "day_id", "day_in_phase",
+                       "time_moment_factor", "relativetime", "relativetime_scaled", "cortisol",
+                       "log_cortisol", covariates_9))
+analysis_9 <- merged[stats::complete.cases(merged[required_9]), , drop = FALSE]
+analysis_9 <- analysis_9[analysis_9$cortisol > 0, , drop = FALSE]
+if (!nrow(analysis_9)) stop("No complete positive cortisol observations remain.")
+analysis_9$id <- droplevels(analysis_9$id)
+analysis_9$day_id <- droplevels(analysis_9$day_id)
+
+# Center and scale covariates for stable optimization. VIFs above are still
+# calculated on their raw values; this reparameterization does not change the
+# group-by-phase contrast. Keep the raw analysis copy for fold-wise CV scaling.
+analysis_9_unscaled <- analysis_9
+analysis_9$music_arm <- as.integer(analysis_9$group_label == music_label)
+analysis_9$control_arm <- as.integer(analysis_9$group_label == control_label)
+covariate_scaling <- data.frame(
+  Covariate = adjustment_covariates,
+  Mean = vapply(adjustment_covariates, function(nm) mean(analysis_9[[nm]]), numeric(1)),
+  SD = vapply(adjustment_covariates, function(nm) stats::sd(analysis_9[[nm]]), numeric(1)),
+  check.names = FALSE
+)
+for (nm in adjustment_covariates) {
+  scale_mean <- covariate_scaling$Mean[covariate_scaling$Covariate == nm]
+  scale_sd <- covariate_scaling$SD[covariate_scaling$Covariate == nm]
+  if (!is.finite(scale_sd) || scale_sd <= 0) stop("Cannot scale constant covariate: ", nm)
+  analysis_9[[nm]] <- (analysis_9[[nm]] - scale_mean) / scale_sd
+}
+
+required_11 <- unique(c("cortisol", "group_label", "phase", covariates_11))
+complete_11_n <- sum(stats::complete.cases(merged[required_11]) & merged$cortisol > 0)
+complete_9_n <- nrow(analysis_9)
+
+write.csv(merged, file.path(out_dir, "MUSED_cortisol_main_merged.csv"), row.names = FALSE, na = "")
+write.csv(vif_table, file.path(out_dir, "MUSED_cortisol_M1_M5_VIF.csv"), row.names = FALSE)
+
+cat("Merged main + cortisol:", nrow(merged), "rows from",
+    length(unique(merged$id)), "cortisol participants.\n")
+cat("Complete cortisol rows with all 11 covariates:", complete_11_n,
+    "; with the retained covariate set:", complete_9_n, "\n")
+cat("VIF-retained covariates:", paste(covariates_9, collapse = ", "),
+    "; the time-from-waking spline remains in every cortisol model.\n")
+```
+
+## 2. M1–M3: cấu trúc random và độ khác nhau giữa người
+
+- **M1:** random intercept theo người.
+- **M2:** thêm random intercept theo ngày lồng trong người.
+- **M3:** thêm random slope Pre/Post theo người.
+
+Ba mô hình dùng chung fixed effects và mẫu chính cortisol (mọi outcome dương có đủ biến thiết kế/thời gian). M1–M3 được fit bằng REML; kiểm định bootstrap dùng để so các phương sai random ở biên. Chúng không đòi đủ các covariate EMA tùy chọn.
+
+Để trả lời câu hỏi **thay đổi có đồng đều không**, mô hình bổ sung ước lượng random slope Pre–Post riêng cho từng participant, với độ phân tán slope được phép khác giữa hai nhánh. Bootstrap kiểm định xem từng phương sai slope có cần thiết khi đã giữ slope của nhánh còn lại hay không. Đây là độ khác nhau của *mức thay đổi quan sát được trong từng nhánh*; không phải hiệu quả nhân quả cá nhân vì mỗi participant chỉ ở một nhánh.
+
+
+```{r models-m1-m3}
+lmer_control <- lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 200000))
+glmer_control <- lme4::glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 200000))
+
+random_rhs <- c(
+  M1 = "(1 | id)",
+  M2 = "(1 | id) + (1 | day_id)",
+  M3 = "(1 + post01 | id) + (1 | day_id)"
+)
+
+make_formula <- function(response, covariates, random_structure) {
+  # Design/time terms are prespecified and retained in every cortisol model.
+  # `relativetime` is represented by a 3-df natural spline, not a forced line.
+  fixed_terms <- c("group_label * phase", "time_moment_factor", "day_in_phase",
+                   "splines::ns(relativetime_scaled, df = 3)", covariates)
+  fixed_rhs <- paste(fixed_terms, collapse = " + ")
+  stats::as.formula(paste(response, "~", fixed_rhs, "+", random_rhs[[random_structure]]))
+}
+
+fit_lmm <- function(formula, data) {
+  lme4::lmer(formula, data = data, REML = FALSE, na.action = na.fail,
+             control = lmer_control)
+}
+
+fit_lmm_reml <- function(formula, data) {
+  lme4::lmer(formula, data = data, REML = TRUE, na.action = na.fail,
+             control = lmer_control)
+}
+
+# Fixed-effect LRTs are calculated from the ML log-likelihoods directly. This
+# also avoids lme4's strict call-environment identity check when the same data
+# are passed through helper functions for the reduced and full models.
+compare_nested_likelihood <- function(reduced, full) {
+  n_reduced <- stats::nobs(reduced)
+  n_full <- stats::nobs(full)
+  if (n_reduced != n_full) stop("Nested-model LRT requires exactly the same observed rows.")
+  ll_reduced <- as.numeric(stats::logLik(reduced))
+  ll_full <- as.numeric(stats::logLik(full))
+  df <- attr(stats::logLik(full), "df") - attr(stats::logLik(reduced), "df")
+  if (!is.finite(df) || df <= 0) stop("Could not determine positive degrees of freedom for the LRT.")
+  statistic <- max(0, 2 * (ll_full - ll_reduced))
+  p_value <- stats::pchisq(statistic, df = df, lower.tail = FALSE)
+  data.frame(Chisq = statistic, Df = df, `Pr(>Chisq)` = p_value,
+             N = n_full, check.names = FALSE)
+}
+
+# Primary sample: all positive cortisol rows with only prespecified design/time
+# terms observed. Do not require optional post-randomization covariates here.
+required_primary <- c("id", "group_label", "phase", "post01", "day_id", "day_in_phase",
+                      "time_moment_factor", "relativetime_scaled", "cortisol", "log_cortisol")
+analysis_primary <- merged[stats::complete.cases(merged[required_primary]) &
+                             merged$cortisol > 0, , drop = FALSE]
+analysis_primary$id <- droplevels(analysis_primary$id)
+analysis_primary$day_id <- droplevels(analysis_primary$day_id)
+analysis_primary$music_arm <- as.integer(analysis_primary$group_label == music_label)
+analysis_primary$control_arm <- as.integer(analysis_primary$group_label == control_label)
+
+cat("Fitting M1-M3 random-effects candidates with REML on the same complete-case rows...\n")
+formula_m1 <- make_formula("log_cortisol", character(), "M1")
+formula_m2 <- make_formula("log_cortisol", character(), "M2")
+formula_m3 <- make_formula("log_cortisol", character(), "M3")
+m1 <- fit_lmm_reml(formula_m1, analysis_primary)
+m2 <- fit_lmm_reml(formula_m2, analysis_primary)
+m3 <- fit_lmm_reml(formula_m3, analysis_primary)
+
+random_models <- list(M1 = m1, M2 = m2, M3 = m3)
+random_aic <- vapply(random_models, AIC, numeric(1))
+random_singular <- vapply(random_models, lme4::isSingular, logical(1), tol = 1e-4)
+eligible <- which(!random_singular)
+if (!length(eligible)) eligible <- seq_along(random_models)
+selected_random <- names(random_models)[eligible[which.min(random_aic[eligible])]]
+selected_random_model <- random_models[[selected_random]]
+random_lrt <- as.data.frame(stats::anova(m1, m2, m3, refit = FALSE))
+
+# The population-average contrast uses the selected random structure from the
+# prespecified M1-M3 comparison on this same primary sample.
+primary_formula_lmm <- make_formula("log_cortisol", character(), selected_random)
+primary_formula_gamma <- make_formula("cortisol", character(), selected_random)
+cat("Fitting parsimonious primary cortisol models on all eligible positive outcomes...\n")
+primary_cortisol_lmm <- fit_lmm(primary_formula_lmm, analysis_primary)
+primary_cortisol_gamma <- lme4::glmer(
+  primary_formula_gamma, data = analysis_primary, family = Gamma(link = "log"),
+  na.action = na.fail, control = glmer_control
+)
+primary_cortisol_jacobian <- sum(log(analysis_primary$cortisol))
+primary_family_comparison <- data.frame(
+  Model = c("Primary lognormal LMM (Jacobian corrected)", "Primary Gamma GLMM"),
+  N = c(stats::nobs(primary_cortisol_lmm), stats::nobs(primary_cortisol_gamma)),
+  Participants = length(unique(analysis_primary$id)),
+  logLik_cortisol_scale = c(as.numeric(stats::logLik(primary_cortisol_lmm)) -
+                              primary_cortisol_jacobian,
+                            as.numeric(stats::logLik(primary_cortisol_gamma))),
+  AIC_cortisol_scale = c(AIC(primary_cortisol_lmm) + 2 * primary_cortisol_jacobian,
+                         AIC(primary_cortisol_gamma)),
+  BIC_cortisol_scale = c(BIC(primary_cortisol_lmm) + 2 * primary_cortisol_jacobian,
+                         BIC(primary_cortisol_gamma)),
+  check.names = FALSE
+)
+
+make_arm_slope_formula <- function(include_music = TRUE, include_control = TRUE) {
+  fixed_rhs <- paste(c("group_label * phase", "time_moment_factor", "day_in_phase",
+                       "splines::ns(relativetime_scaled, df = 3)"),
+                     collapse = " + ")
+  random_terms <- c("(1 | id)")
+  if (include_music) random_terms <- c(random_terms, "(0 + post01:music_arm || id)")
+  if (include_control) random_terms <- c(random_terms, "(0 + post01:control_arm || id)")
+  random_terms <- c(random_terms, "(1 | day_id)")
+  stats::as.formula(paste("log_cortisol ~", fixed_rhs, "+", paste(random_terms, collapse = " + ")))
+}
+formula_music_slope <- make_arm_slope_formula(include_music = TRUE, include_control = FALSE)
+formula_control_slope <- make_arm_slope_formula(include_music = FALSE, include_control = TRUE)
+formula_both_arm_slopes <- make_arm_slope_formula(include_music = TRUE, include_control = TRUE)
+cat("Fitting separate participant Pre-Post slope variances by assigned arm...\n")
+m_music_slope <- fit_lmm_reml(formula_music_slope, analysis_primary)
+m_control_slope <- fit_lmm_reml(formula_control_slope, analysis_primary)
+m_both_arm_slopes <- fit_lmm_reml(formula_both_arm_slopes, analysis_primary)
+
+arm_variance_components <- as.data.frame(lme4::VarCorr(m_both_arm_slopes))
+arm_slope_sd <- function(term) {
+  hit <- !is.na(arm_variance_components$var1) &
+    arm_variance_components$var1 == term &
+    is.na(arm_variance_components$var2)
+  index <- which(hit)
+  if (length(index) != 1L) {
+    stop("Could not uniquely extract random-slope SD for ", term,
+         ". Check VarCorr(m_both_arm_slopes) for the exact random-effect term name.")
+  }
+  arm_variance_components$sdcor[index]
+}
+fixed_arm <- lme4::fixef(m_both_arm_slopes)
+interaction_term <- grep(":phasePost$", names(fixed_arm), value = TRUE)
+if (length(interaction_term) != 1L) stop("Could not uniquely identify group-by-phase term.")
+mean_change_by_arm <- c(
+  "Đối chứng: TAU" = unname(fixed_arm["phasePost"]),
+  "Trị liệu âm nhạc + TAU" = unname(fixed_arm["phasePost"] + fixed_arm[interaction_term])
+)
+arm_slope_table <- data.frame(
+  Group = c(control_label, music_label),
+  Mean_log_PrePost_change = unname(mean_change_by_arm),
+  Random_slope_SD = c(arm_slope_sd("post01:control_arm"),
+                       arm_slope_sd("post01:music_arm")),
+  Participant_ratio_2.5pct = exp(unname(mean_change_by_arm) -
+    1.96 * c(arm_slope_sd("post01:control_arm"), arm_slope_sd("post01:music_arm"))),
+  Participant_ratio_97.5pct = exp(unname(mean_change_by_arm) +
+    1.96 * c(arm_slope_sd("post01:control_arm"), arm_slope_sd("post01:music_arm"))),
+  Singular_fit = lme4::isSingular(m_both_arm_slopes, tol = 1e-4),
+  check.names = FALSE
+)
+random_table <- data.frame(
+  Model = names(random_models),
+  Random_structure = unname(random_rhs[names(random_models)]),
+  N = vapply(random_models, stats::nobs, numeric(1)),
+  Participants = vapply(random_models, function(m) length(unique(m@frame$id)), numeric(1)),
+  AIC = random_aic,
+  logLik = vapply(random_models, function(m) as.numeric(stats::logLik(m)), numeric(1)),
+  Singular = random_singular,
+  Selected_by_AIC_among_nonsingular = names(random_models) == selected_random,
+  check.names = FALSE
+)
+cat("Selected random structure:", selected_random,
+    "(lowest AIC among non-singular candidates).\n")
+```
+
+```{r bootstrap-random-effects}
+# Parametric-bootstrap LRTs for the two boundary variance-component tests.
+# Each null model generates a dataset; both nested models are refit with REML.
+bootstrap_random_lrt <- function(null_model, alternative_model, comparison_label,
+                                 data = analysis_primary, response = "log_cortisol",
+                                 B = 99L, seed = 2718L) {
+  observed <- max(0, 2 * (as.numeric(stats::logLik(alternative_model)) -
+                            as.numeric(stats::logLik(null_model))))
+  set.seed(seed)
+  simulated <- stats::simulate(null_model, nsim = B, use.u = FALSE)
+  simulated_lrt <- rep(NA_real_, B)
+  null_formula <- stats::formula(null_model)
+  alternative_formula <- stats::formula(alternative_model)
+  for (b in seq_len(B)) {
+    dat_b <- data
+    dat_b[[response]] <- simulated[[b]]
+    fit0 <- suppressMessages(tryCatch(fit_lmm_reml(null_formula, dat_b), error = function(e) NULL))
+    fit1 <- suppressMessages(tryCatch(fit_lmm_reml(alternative_formula, dat_b), error = function(e) NULL))
+    if (!is.null(fit0) && !is.null(fit1)) {
+      simulated_lrt[b] <- max(0, 2 * (as.numeric(stats::logLik(fit1)) -
+                                         as.numeric(stats::logLik(fit0))))
+    }
+    if (b %% 25L == 0L) cat("  bootstrap replicate", b, "of", B, "\n")
+  }
+  valid <- is.finite(simulated_lrt)
+  valid_n <- sum(valid)
+  p_value <- if (valid_n) (1 + sum(simulated_lrt[valid] >= observed)) / (valid_n + 1) else NA_real_
+  data.frame(
+    Comparison = comparison_label,
+    Observed_LRT = observed, Bootstrap_draws = B,
+    Successful_draws = valid_n, Failed_draws = B - valid_n,
+    Bootstrap_p = p_value,
+    check.names = FALSE
+  )
+}
+cat("Parametric-bootstrap LRTs for M1 vs M2 and M2 vs M3 (99 replicates each)...\n")
+random_bootstrap <- rbind(
+  bootstrap_random_lrt(m1, m2, "M1 vs M2", B = 99L, seed = 2718L),
+  bootstrap_random_lrt(m2, m3, "M2 vs M3", B = 99L, seed = 8104L)
+)
+cat("Parametric-bootstrap tests for arm-specific random-slope variances (199 replicates each)...\n")
+arm_slope_bootstrap <- rbind(
+  bootstrap_random_lrt(m_control_slope, m_both_arm_slopes,
+                       "Music + TAU slope variance = 0", B = 199L, seed = 9917L),
+  bootstrap_random_lrt(m_music_slope, m_both_arm_slopes,
+                       "TAU slope variance = 0", B = 199L, seed = 9918L)
+)
+arm_slope_bootstrap$Bootstrap_p_Holm <- stats::p.adjust(
+  arm_slope_bootstrap$Bootstrap_p, method = "holm"
+)
+```
+
+### Bảng so sánh M1–M3
+
+
+
+```{r show-random-models}
+knitr::kable(random_table, digits = 3,
+             caption = "So sánh cấu trúc random bằng REML AIC")
+knitr::kable(random_lrt, digits = 3,
+             caption = "Likelihood-ratio tests tuần tự; bootstrap là kết quả ưu tiên")
+knitr::kable(random_bootstrap, digits = 3,
+             caption = "Parametric bootstrap với 99 lần mô phỏng mỗi so sánh")
+knitr::kable(arm_slope_table, digits = 3,
+             caption = "Thay đổi Pre/Post và độ phân tán random slope theo nhánh")
+knitr::kable(arm_slope_bootstrap, digits = 3,
+             caption = "Bootstrap kiểm định từng phương sai random slope theo nhánh")
+```
+
+## 3. M4–M5: độ nhạy theo covariate và họ phân phối
+
+M4 dùng ML AIC để thử bỏ các covariate phụ; tương tác `group × phase`, spline thời gian từ thức dậy, `time_moment` và `day_in_phase` luôn được giữ. M5 dùng Gamma GLMM với log link và random effects tương ứng M2. LMM lognormal có cùng fixed effects, random effects và mẫu làm đối chứng cho so sánh phân phối; AIC/BIC của log-LMM được hiệu chỉnh Jacobian về thang cortisol gốc. Cả M4 và M5 là phân tích độ nhạy điều chỉnh nhiều biến, không thay thế mô hình chính gọn.
+
+
+```{r models-m4-m5}
+# M4: backward AIC reduction of the VIF-retained covariates other than the
+# diurnal time spline, which is prespecified and remains in every candidate.
+# This is exploratory variable selection; its post-selection p-value is not a
+# confirmatory test. All candidates use the same covariate complete-case rows.
+selected_covariates <- adjustment_covariates
+optional_covariates <- selected_covariates
+current_m4 <- fit_lmm(make_formula("log_cortisol", selected_covariates, selected_random), analysis_9)
+selection_rows <- list(data.frame(
+  Step = 0L, Removed = "None (start with VIF-retained covariates; refit by ML)",
+  AIC = AIC(current_m4), Covariates_remaining = paste(selected_covariates, collapse = ", "),
+  stringsAsFactors = FALSE
+))
+selection_step <- 0L
+repeat {
+  candidate_covariates <- lapply(optional_covariates, function(term) setdiff(selected_covariates, term))
+  names(candidate_covariates) <- optional_covariates
+  candidate_models <- lapply(candidate_covariates, function(covs) {
+    fit_lmm(make_formula("log_cortisol", covs, selected_random), analysis_9)
+  })
+  candidate_aic <- vapply(candidate_models, AIC, numeric(1))
+  best <- which.min(candidate_aic)
+  if (!length(best) || candidate_aic[best] >= AIC(current_m4) - 2) break
+
+  removed_term <- names(candidate_models)[best]
+  selected_covariates <- candidate_covariates[[removed_term]]
+  current_m4 <- candidate_models[[best]]
+  optional_covariates <- selected_covariates
+  selection_step <- selection_step + 1L
+  selection_rows[[length(selection_rows) + 1L]] <- data.frame(
+    Step = selection_step, Removed = removed_term, AIC = AIC(current_m4),
+    Covariates_remaining = paste(selected_covariates, collapse = ", "),
+    stringsAsFactors = FALSE
+  )
+  cat("M4 AIC step", selection_step, "removed", removed_term,
+      "| AIC", round(AIC(current_m4), 2), "\n")
+  if (!length(optional_covariates)) break
+}
+m4 <- current_m4
+formula_m4 <- formula(m4)
+selection_table <- do.call(rbind, selection_rows)
+
+m5_random <- "M2"
+formula_m5 <- make_formula("cortisol", selected_covariates, m5_random)
+formula_m5_lmm <- make_formula("log_cortisol", selected_covariates, m5_random)
+cat("Fitting M5 Gamma GLMM with participant/day random intercepts...\n")
+m5_lmm <- fit_lmm(formula_m5_lmm, analysis_9)
+m5 <- lme4::glmer(formula_m5, data = analysis_9, family = Gamma(link = "log"),
+                  na.action = na.fail, control = glmer_control)
+
+# The ordered-beta model retains the burden endpoints at 0 and 1 after scaling.
+# It estimates the group-by-phase mean contrast while accounting for repeated
+# participant/day observations and time-of-day moment.
+burden_treatment_formula <- burden_01 ~ group_label * phase + time_moment_factor + day_in_phase +
+  (1 + post01 | id) + (1 | day_id)
+burden_treatment_model <- glmmTMB::glmmTMB(
+  burden_treatment_formula, data = burden_analysis,
+  family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+)
+
+# Complete-phase participant sensitivity: require at least one observed burden
+# in both Pre and Post, then refit the same model. This checks sensitivity to
+# phase dropout only; it does not identify outcomes missing not at random.
+observed_phase_count <- tapply(as.character(burden_analysis$phase),
+                               as.character(burden_analysis$id),
+                               function(x) length(unique(x)))
+complete_phase_ids <- names(observed_phase_count[observed_phase_count == length(phase_levels)])
+burden_complete_phase <- droplevels(
+  burden_analysis[as.character(burden_analysis$id) %in% complete_phase_ids, , drop = FALSE]
+)
+burden_complete_phase_model <- glmmTMB::glmmTMB(
+  burden_treatment_formula, data = burden_complete_phase,
+  family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+)
+
+# The Gaussian model is fitted to z = log(y). Convert its ML likelihood back
+# to the original cortisol scale before comparing it with the Gamma GLMM.
+log_jacobian_cortisol <- sum(log(analysis_9$cortisol))
+loglik_m5_lognormal_original <- as.numeric(stats::logLik(m5_lmm)) - log_jacobian_cortisol
+family_comparison <- data.frame(
+  Model = c("M5 lognormal LMM (Jacobian corrected)", "M5 Gamma GLMM"),
+  Response_scale = "Original cortisol",
+  N = c(stats::nobs(m5_lmm), stats::nobs(m5)),
+  logLik_original_scale = c(loglik_m5_lognormal_original,
+                            as.numeric(stats::logLik(m5))),
+  AIC_original_scale = c(AIC(m5_lmm) + 2 * log_jacobian_cortisol, AIC(m5)),
+  BIC_original_scale = c(BIC(m5_lmm) + 2 * log_jacobian_cortisol, BIC(m5)),
+  Jacobian_term_added = c(2 * log_jacobian_cortisol, 0),
+  check.names = FALSE
+)
+```
+
+```{r interaction-tests}
+interaction_result <- function(model, model_name, family = c("lognormal", "gamma"),
+                               data = analysis_9) {
+  family <- match.arg(family)
+  # Gaussian fixed-effect tests use ML; the M1-M3 random-structure candidates
+  # above remain REML fits, as specified in the project plan.
+  test_model <- if (family == "lognormal") fit_lmm(stats::formula(model), data) else model
+  coefficient <- grep(":phasePost$", names(lme4::fixef(test_model)), value = TRUE)
+  if (length(coefficient) != 1L) stop("Could not uniquely identify group-by-phase interaction in ", model_name)
+  estimate <- unname(lme4::fixef(test_model)[coefficient])
+  standard_error <- sqrt(as.numeric(vcov(test_model)[coefficient, coefficient]))
+  ci <- estimate + qnorm(c(.025, .975)) * standard_error
+  reduced_formula <- stats::update(stats::formula(test_model), . ~ . - group_label:phase)
+  reduced <- if (family == "gamma") {
+    lme4::glmer(reduced_formula, data = data, family = Gamma(link = "log"),
+                na.action = na.fail, control = glmer_control)
+  } else {
+    fit_lmm(reduced_formula, data)
+  }
+  comparison <- compare_nested_likelihood(reduced, test_model)
+  p_name <- grep("Pr\\(>Chisq\\)", names(comparison), value = TRUE)
+  lrt_p <- if (length(p_name)) comparison[[p_name[1]]][1] else NA_real_
+  chisq <- if ("Chisq" %in% names(comparison)) comparison$Chisq[1] else NA_real_
+  df_name <- intersect(c("Df", "Chi Df", "Chi.Df"), names(comparison))
+  df <- if (length(df_name)) comparison[[df_name[1]]][1] else NA_real_
+  data.frame(
+    Model = model_name, Estimate_log_scale = estimate,
+    CI_low_log_scale = ci[1], CI_high_log_scale = ci[2],
+    Ratio_of_ratios = exp(estimate), Ratio_CI_low = exp(ci[1]),
+    Ratio_CI_high = exp(ci[2]), LRT_Chisq = chisq, LRT_df = df, LRT_p = lrt_p,
+    check.names = FALSE
+  )
+}
+
+interaction_table <- rbind(
+  interaction_result(primary_cortisol_lmm, "Primary: parsimonious lognormal LMM",
+                     data = analysis_primary),
+  interaction_result(primary_cortisol_gamma, "Primary: parsimonious Gamma GLMM",
+                     family = "gamma", data = analysis_primary),
+  interaction_result(m1, "M1: participant intercept"),
+  interaction_result(m2, "M2: participant + day intercept"),
+  interaction_result(m3, "M3: participant slope + day intercept"),
+  interaction_result(m_both_arm_slopes, "Arm-specific participant slopes"),
+  interaction_result(m4, "M4: AIC-reduced covariates"),
+  interaction_result(m5, "M5: Gamma GLMM", family = "gamma")
+)
+interaction_effect_plot <- ggplot2::ggplot(
+  interaction_table,
+  ggplot2::aes(y = stats::reorder(Model, Ratio_of_ratios), x = Ratio_of_ratios)
+) +
+  ggplot2::geom_vline(xintercept = 1, linetype = 2, colour = "grey45") +
+  ggplot2::geom_errorbarh(ggplot2::aes(xmin = Ratio_CI_low, xmax = Ratio_CI_high),
+                          height = .16, colour = "#3B6FB6") +
+  ggplot2::geom_point(size = 2.2, colour = "#C35A25") +
+  ggplot2::scale_x_log10() +
+  ggplot2::labs(title = "Khác biệt nhóm trong thay đổi cortisol Pre–Post",
+                subtitle = "Tỷ số của hai tỷ lệ Post/Pre; mốc 1 nghĩa là không khác biệt tương đối",
+                x = "Ratio of ratios (log axis), 95% Wald CI", y = NULL) +
+  ggplot2::theme_minimal(base_size = 10) +
+  ggplot2::theme(panel.grid.minor = ggplot2::element_blank())
+ggplot2::ggsave(file.path(figure_dir, "MUSED_cortisol_group_phase_effects.png"),
+                interaction_effect_plot, width = 9, height = 6.5, dpi = 180)
+
+burden_fixed <- glmmTMB::fixef(burden_treatment_model)$cond
+burden_interaction_term <- grep(":phasePost$", names(burden_fixed), value = TRUE)
+if (length(burden_interaction_term) != 1L) stop("Could not identify burden group-by-phase term.")
+burden_beta <- unname(burden_fixed[burden_interaction_term])
+burden_vcov <- as.matrix(stats::vcov(burden_treatment_model)$cond)
+burden_se <- sqrt(burden_vcov[burden_interaction_term, burden_interaction_term])
+burden_reduced_formula <- stats::update(
+  stats::formula(burden_treatment_model), . ~ . - group_label:phase
+)
+burden_treatment_reduced <- glmmTMB::glmmTMB(
+  burden_reduced_formula, data = burden_analysis,
+  family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+)
+burden_lrt <- compare_nested_likelihood(burden_treatment_reduced, burden_treatment_model)
+burden_complete_phase_reduced <- glmmTMB::glmmTMB(
+  burden_reduced_formula, data = burden_complete_phase,
+  family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+)
+burden_complete_phase_lrt <- compare_nested_likelihood(
+  burden_complete_phase_reduced, burden_complete_phase_model
+)
+burden_p_name <- grep("Pr\\(>Chisq\\)", names(burden_lrt), value = TRUE)
+burden_chisq_name <- intersect(c("Chisq", "LRT"), names(burden_lrt))
+burden_interaction_table <- data.frame(
+  Estimate_logit_location = burden_beta, SE = burden_se,
+  CI_low = burden_beta - qnorm(.975) * burden_se,
+  CI_high = burden_beta + qnorm(.975) * burden_se,
+  Wald_p = 2 * pnorm(-abs(burden_beta / burden_se)),
+  LRT_Chisq = if (length(burden_chisq_name)) burden_lrt[[burden_chisq_name[1]]][1] else NA_real_,
+  LRT_p = if (length(burden_p_name)) burden_lrt[[burden_p_name[1]]][1] else NA_real_,
+  check.names = FALSE
+)
+extract_burden_interaction <- function(model, lrt_table, model_label) {
+  beta <- glmmTMB::fixef(model)$cond
+  term <- grep(":phasePost$", names(beta), value = TRUE)
+  if (length(term) != 1L) stop("Could not identify burden interaction in ", model_label)
+  V <- as.matrix(stats::vcov(model)$cond)
+  estimate <- unname(beta[term])
+  se <- sqrt(V[term, term])
+  p_col <- grep("Pr\\(>Chisq\\)", names(lrt_table), value = TRUE)
+  stat_col <- intersect(c("Chisq", "LRT"), names(lrt_table))
+  data.frame(
+    Analysis = model_label, N = stats::nobs(model),
+    Participants = length(unique(model$frame$id)),
+    Estimate_logit_location = estimate, SE = se,
+    CI_low = estimate - qnorm(.975) * se,
+    CI_high = estimate + qnorm(.975) * se,
+    LRT_Chisq = if (length(stat_col)) lrt_table[[stat_col[1]]][1] else NA_real_,
+    LRT_p = if (length(p_col)) lrt_table[[p_col[1]]][1] else NA_real_,
+    Singular_or_boundary = any(vapply(glmmTMB::VarCorr(model)$cond, function(M) {
+      min(eigen(as.matrix(M), symmetric = TRUE, only.values = TRUE)$values) <= 1e-8
+    }, logical(1))),
+    check.names = FALSE
+  )
+}
+burden_sensitivity_table <- rbind(
+  extract_burden_interaction(burden_treatment_model, burden_lrt,
+                             "All observed burden outcomes"),
+  extract_burden_interaction(burden_complete_phase_model, burden_complete_phase_lrt,
+                             "Participants observed in both Pre and Post")
+)
+```
+
+```{r model-diagnostics}
+model_diagnostics <- function(model, model_name, response, family = c("gaussian_log", "gamma")) {
+  family <- match.arg(family)
+  if (family == "gamma") {
+    fitted_value <- as.numeric(predict(model, re.form = NULL, type = "response"))
+    residual_value <- as.numeric(residuals(model, type = "pearson"))
+  } else {
+    fitted_value <- as.numeric(fitted(model))
+    residual_value <- as.numeric(residuals(model))
+  }
+  z <- data.frame(fitted = fitted_value, residual = residual_value)
+  z <- z[is.finite(z$fitted) & is.finite(z$residual), , drop = FALSE]
+  p_resid <- ggplot2::ggplot(z, ggplot2::aes(x = fitted, y = residual)) +
+    ggplot2::geom_point(alpha = .22, size = .8) +
+    ggplot2::geom_hline(yintercept = 0, linetype = 2, colour = "#C66B2F") +
+    ggplot2::geom_smooth(method = "loess", se = FALSE, linewidth = .6, colour = "#4C78A8") +
+    ggplot2::labs(title = paste(model_name, "— residuals vs fitted"),
+                  subtitle = if (family == "gamma") "Pearson residuals; inspect trend and dispersion"
+                             else "Residuals on log-cortisol scale",
+                  x = "Fitted", y = if (family == "gamma") "Pearson residual" else "Residual") +
+    ggplot2::theme_minimal(base_size = 11)
+  ggplot2::ggsave(file.path(figure_dir, paste0(response, "_residuals.png")),
+                  p_resid, width = 8, height = 5, dpi = 170)
+  p_qq <- NULL
+  if (family == "gaussian_log") {
+    q <- data.frame(theoretical = stats::qqnorm(residual_value, plot.it = FALSE)$x,
+                    sample = sort(residual_value))
+    p_qq <- ggplot2::ggplot(q, ggplot2::aes(x = theoretical, y = sample)) +
+      ggplot2::geom_point(alpha = .45, size = .9) +
+      ggplot2::geom_abline(slope = stats::sd(residual_value), intercept = mean(residual_value),
+                           linetype = 2, colour = "#C66B2F") +
+      ggplot2::labs(title = paste(model_name, "— residual Q-Q plot"),
+                    x = "Theoretical normal quantile", y = "Residual quantile") +
+      ggplot2::theme_minimal(base_size = 11)
+    ggplot2::ggsave(file.path(figure_dir, paste0(response, "_qq.png")),
+                    p_qq, width = 7, height = 5, dpi = 170)
+  }
+  list(residuals = p_resid, qq = p_qq)
+}
+
+m4_diagnostics <- model_diagnostics(m4, "M4 log-cortisol LMM", "M4_log_cortisol", "gaussian_log")
+m5_diagnostics <- model_diagnostics(m5, "M5 Gamma GLMM", "M5_gamma_cortisol", "gamma")
+
+model_summary_row <- function(model, name, response, random_structure, estimator) {
+  conv <- model@optinfo$conv
+  conv_messages <- conv$lme4$messages
+  opt_code <- unlist(conv$opt)
+  converged <- (is.null(opt_code) || !length(opt_code) || all(opt_code == 0)) && is.null(conv_messages)
+  data.frame(
+    Model = name, Response = response, Estimator = estimator,
+    Random_structure = as.character(random_structure),
+    N = stats::nobs(model), Participants = length(unique(model@frame$id)),
+    Singular = lme4::isSingular(model, tol = 1e-4), Converged = converged,
+    check.names = FALSE
+  )
+}
+model_table <- rbind(
+  model_summary_row(primary_cortisol_lmm, "Primary lognormal", "log(cortisol)",
+                    random_rhs[[selected_random]], "ML"),
+  model_summary_row(primary_cortisol_gamma, "Primary Gamma", "cortisol Gamma",
+                    random_rhs[[selected_random]], "ML"),
+  model_summary_row(m1, "M1", "log(cortisol)", random_rhs[["M1"]], "REML"),
+  model_summary_row(m2, "M2", "log(cortisol)", random_rhs[["M2"]], "REML"),
+  model_summary_row(m3, "M3", "log(cortisol)", random_rhs[["M3"]], "REML"),
+  model_summary_row(m_both_arm_slopes, "Arm-specific slopes", "log(cortisol)",
+                    "participant intercept + arm-specific slopes + day intercept", "REML"),
+  model_summary_row(m4, "M4", "log(cortisol)", random_rhs[[selected_random]], "ML"),
+  model_summary_row(m5, "M5", "cortisol Gamma", random_rhs[[m5_random]], "ML")
+)
+
+lmer_variance_models <- c(
+  list("Primary lognormal" = primary_cortisol_lmm,
+       "Primary Gamma" = primary_cortisol_gamma),
+  random_models,
+  list("Arm-specific slopes" = m_both_arm_slopes, M4 = m4, M5 = m5)
+)
+lmer_random_variance_table <- do.call(rbind, lapply(names(lmer_variance_models), function(nm) {
+  model <- lmer_variance_models[[nm]]
+  vc <- as.data.frame(lme4::VarCorr(model))
+  vc$Model <- nm
+  vc$Singular_fit <- lme4::isSingular(model, tol = 1e-4)
+  vc$Boundary_variance <- is.na(vc$var2) & vc$sdcor <= 1e-4
+  vc[, c("Model", "grp", "var1", "var2", "vcov", "sdcor",
+         "Boundary_variance", "Singular_fit")]
+}))
+
+glmmTMB_random_boundary <- function(model, model_label) {
+  vc <- glmmTMB::VarCorr(model)$cond
+  do.call(rbind, lapply(names(vc), function(grouping) {
+    M <- as.matrix(vc[[grouping]])
+    eig_min <- min(eigen(M, symmetric = TRUE, only.values = TRUE)$values)
+    data.frame(
+      Model = model_label, Grouping = grouping, Term = colnames(M),
+      Variance = diag(M), SD = sqrt(pmax(0, diag(M))),
+      Min_eigenvalue = eig_min,
+      Boundary = eig_min <= 1e-8 || any(diag(M) <= 1e-8),
+      check.names = FALSE
+    )
+  }))
+}
+burden_random_boundary <- rbind(
+  glmmTMB_random_boundary(burden_treatment_model, "Burden: all observed outcomes"),
+  glmmTMB_random_boundary(burden_complete_phase_model,
+                          "Burden: observed in both phases")
+)
+burden_converged <- burden_treatment_model$fit$convergence == 0 &&
+  isTRUE(burden_treatment_model$sdr$pdHess)
+burden_complete_phase_converged <- burden_complete_phase_model$fit$convergence == 0 &&
+  isTRUE(burden_complete_phase_model$sdr$pdHess)
+```
+
+### Mẫu phân tích, VIF và lựa chọn covariate
+
+
+
+```{r show-data-and-selection}
+sample_table <- data.frame(
+  Stage = c("Cortisol rows before complete-case filtering", "Cortisol values observed",
+            "Primary cortisol sample: time terms only",
+            "Complete outcome + 11 proposed covariates", "Complete outcome + VIF-retained covariates"),
+  Rows = c(nrow(merged), sum(!is.na(merged$cortisol)), nrow(analysis_primary),
+           complete_11_n, complete_9_n),
+  Participants = c(length(unique(merged$id)),
+                   length(unique(merged$id[!is.na(merged$cortisol)])),
+                   length(unique(analysis_primary$id)),
+                   length(unique(merged$id[stats::complete.cases(merged[required_11]) & merged$cortisol > 0])),
+                   length(unique(analysis_9$id))),
+  check.names = FALSE
+)
+burden_sample_table <- data.frame(
+  Stage = c("Burden rows in clean file", "Burden observed", "Burden rows in model"),
+  Rows = c(nrow(burden), sum(!is.na(burden$burden)), nrow(burden_analysis)),
+  Participants = c(length(unique(burden$id)),
+                   length(unique(burden$id[!is.na(burden$burden)])),
+                   length(unique(burden_analysis$id))),
+  check.names = FALSE
+)
+missing_by_group_phase <- function(d, outcome, outcome_label) {
+  keys <- expand.grid(group_label = group_levels, phase = phase_levels,
+                      stringsAsFactors = FALSE)
+  out <- lapply(seq_len(nrow(keys)), function(i) {
+    take <- !is.na(d$group_label) & !is.na(d$phase) &
+      as.character(d$group_label) == keys$group_label[i] &
+      as.character(d$phase) == keys$phase[i]
+    n <- sum(take)
+    missing <- sum(is.na(d[[outcome]][take]))
+    data.frame(Outcome = outcome_label, Group = keys$group_label[i],
+               Phase = keys$phase[i], Rows = n, Missing = missing,
+               Percent_missing = if (n) 100 * missing / n else NA_real_,
+               check.names = FALSE)
+  })
+  do.call(rbind, out)
+}
+burden_missingness_table <- missing_by_group_phase(burden, "burden", "Burden")
+cortisol_missingness_table <- missing_by_group_phase(merged, "cortisol", "Cortisol")
+outcome_missingness_table <- rbind(cortisol_missingness_table, burden_missingness_table)
+burden_status_table <- data.frame(
+  Model = c("Burden: all observed outcomes", "Burden: observed in both phases"),
+  N = c(stats::nobs(burden_treatment_model), stats::nobs(burden_complete_phase_model)),
+  Participants = c(length(unique(burden_analysis$id)), length(unique(burden_complete_phase$id))),
+  Converged = c(burden_converged, burden_complete_phase_converged),
+  check.names = FALSE
+)
+knitr::kable(sample_table, digits = 0,
+             caption = "Số lượt đo và số người tham gia ở từng bước")
+knitr::kable(burden_sample_table, digits = 0,
+             caption = "Quan sát burden trước/sau khi giữ các outcome có mặt")
+knitr::kable(outcome_missingness_table, digits = 1,
+             caption = "Tỷ lệ outcome thiếu theo nhánh và phase; mô hình không tự khôi phục outcome thiếu")
+knitr::kable(vif_table, digits = 3,
+             caption = "VIF tính lại từ 11 covariate")
+knitr::kable(selection_table, digits = 3,
+             caption = "Backward AIC của M4")
+knitr::kable(model_table[, c("Model", "Response", "Estimator", "Random_structure", "N", "Participants", "Singular", "Converged")],
+             digits = 3, caption = "Cỡ mẫu, cấu trúc random và trạng thái fit")
+knitr::kable(burden_status_table, digits = 3,
+             caption = "Cỡ mẫu và hội tụ của mô hình can thiệp cho burden")
+knitr::kable(burden_sensitivity_table, digits = 3,
+             caption = "Độ nhạy burden: mọi outcome quan sát được so với người có dữ liệu cả Pre và Post")
+knitr::kable(lmer_random_variance_table, digits = 5,
+             caption = "Ước lượng thành phần random và singular/boundary flag của các LMM/GLMM cortisol")
+knitr::kable(burden_random_boundary, digits = 5,
+             caption = "Phương sai random burden; Boundary nếu eigenvalue tối thiểu ≤ 1e-8")
+```
+
+### Mô tả outcome theo nhánh và phase
+
+Các thống kê và boxplot dưới đây là mô tả thô, chưa điều chỉnh và chưa tính cấu trúc lặp trong suy luận. Cortisol dùng trục log để phần đuôi phải không ép phần lớn quan sát sát trục; các điểm vẫn là quan sát lặp, không phải người độc lập.
+
+```{r outcome-descriptives}
+summarize_by_group_phase <- function(d, outcome, label) {
+  rows <- list()
+  for (g in group_levels) for (p in phase_levels) {
+    take <- as.character(d$group_label) == g & as.character(d$phase) == p &
+      is.finite(d[[outcome]])
+    x <- d[[outcome]][take]
+    rows[[length(rows) + 1L]] <- data.frame(
+      Outcome = label, Group = g, Phase = p, N = length(x),
+      Mean = if (length(x)) mean(x) else NA_real_,
+      SD = if (length(x) > 1L) stats::sd(x) else NA_real_,
+      Median = if (length(x)) stats::median(x) else NA_real_,
+      Q1 = if (length(x)) unname(stats::quantile(x, .25)) else NA_real_,
+      Q3 = if (length(x)) unname(stats::quantile(x, .75)) else NA_real_,
+      check.names = FALSE
+    )
+  }
+  do.call(rbind, rows)
+}
+outcome_descriptives <- rbind(
+  summarize_by_group_phase(merged, "cortisol", "Cortisol"),
+  summarize_by_group_phase(burden, "burden", "Momentary burden")
+)
+knitr::kable(outcome_descriptives, digits = 2,
+             caption = "Phân bố outcome quan sát được theo nhánh và phase")
+
+cortisol_raw_plot <- ggplot2::ggplot(
+  merged[is.finite(merged$cortisol) & merged$cortisol > 0, ],
+  ggplot2::aes(x = phase, y = cortisol, colour = phase)
+) +
+  ggplot2::geom_boxplot(outlier.shape = NA, alpha = .25, width = .55) +
+  ggplot2::geom_jitter(width = .12, alpha = .18, size = .7) +
+  ggplot2::scale_y_log10() + ggplot2::facet_wrap(~group_label) +
+  ggplot2::labs(title = "Cortisol quan sát được theo nhóm và phase",
+                subtitle = "Trục y log; điểm lặp trong cùng participant",
+                x = "Phase", y = "Cortisol (log scale)") +
+  ggplot2::theme_minimal(base_size = 11) +
+  ggplot2::theme(legend.position = "none", panel.grid.minor = ggplot2::element_blank())
+burden_raw_plot <- ggplot2::ggplot(
+  burden[is.finite(burden$burden), ],
+  ggplot2::aes(x = phase, y = burden, colour = phase)
+) +
+  ggplot2::geom_boxplot(outlier.shape = NA, alpha = .25, width = .55) +
+  ggplot2::geom_jitter(width = .12, alpha = .18, size = .7) +
+  ggplot2::facet_wrap(~group_label) + ggplot2::coord_cartesian(ylim = c(1, 101)) +
+  ggplot2::labs(title = "Momentary burden quan sát được theo nhóm và phase",
+                subtitle = "Điểm burden theo mã gốc 1–101",
+                x = "Phase", y = "Burden") +
+  ggplot2::theme_minimal(base_size = 11) +
+  ggplot2::theme(legend.position = "none", panel.grid.minor = ggplot2::element_blank())
+print(cortisol_raw_plot)
+print(burden_raw_plot)
+```
+
+### Tương tác nhóm × giai đoạn
+
+`exp(β_group×phase)` là tỷ số giữa hai tỷ lệ Post/Pre trên thang cortisol; giá trị 1 tương ứng không có khác biệt tương đối giữa hai nhóm. M1–M4 mô hình hóa log-cortisol nên tương phản này là tỷ số thay đổi của geometric mean; Gamma GLMM mô hình hóa arithmetic mean có điều kiện. Đây là estimand hơi khác nhau, nên xem sự nhất quán giữa chúng như sensitivity check. Mỗi kiểm định fixed effect dùng ML cho cả mô hình đầy đủ và reduced. Với burden ordered-beta, hệ số nằm trên thang vị trí logit nên được báo riêng; không diễn giải như tỷ số cortisol.
+
+
+```{r show-interactions}
+knitr::kable(interaction_table, digits = 3,
+             caption = "Ước lượng group × phase, CI 95% và likelihood-ratio test; mô hình gọn là chính")
+knitr::include_graphics(file.path(figure_dir, "MUSED_cortisol_group_phase_effects.png"))
+knitr::kable(primary_family_comparison, digits = 3,
+             caption = "So sánh hai phân phối trong mô hình cortisol chính gọn sau Jacobian")
+knitr::kable(burden_interaction_table, digits = 3,
+             caption = "Hiệu quả trung bình group × phase cho burden ordered-beta")
+knitr::kable(burden_sensitivity_table, digits = 3,
+             caption = "Burden: độ nhạy khi giới hạn ở participant có outcome ở cả hai phase")
+knitr::kable(family_comparison, digits = 3,
+             caption = "So sánh M5 trên thang cortisol gốc sau hiệu chỉnh Jacobian")
+```
+
+## 4. So sánh dự báo M5
+
+Cross-validation chia fold theo người tham gia, để mọi lần đo của một người cùng nằm trong train hoặc test. LMM lognormal và Gamma GLMM dùng cùng các hàng, covariate và cấu trúc random; sai số tính trên thang cortisol gốc.
+
+
+```{r grouped-cross-validation}
+# New-participant grouped CV: every row for an ID remains in one fold. For the
+# lognormal model, integrate random-effect and residual variance when converting
+# predictions back to the cortisol scale; for Gamma, integrate random effects.
+random_variance_new_group <- function(model, newdata) {
+  vc <- lme4::VarCorr(model)
+  G <- as.matrix(vc[["id"]])
+  if (ncol(G) > 1L && "post01" %in% colnames(G)) {
+    Z <- cbind(`(Intercept)` = 1, post01 = newdata$post01)
+    Z <- Z[, colnames(G), drop = FALSE]
+    v_id <- rowSums((Z %*% G) * Z)
+  } else {
+    v_id <- rep(as.numeric(G[1, 1]), nrow(newdata))
+  }
+  v_day <- if ("day_id" %in% names(vc)) as.numeric(vc[["day_id"]][1, 1]) else 0
+  pmax(0, v_id + v_day)
+}
+
+predict_new_participant_mean <- function(model, newdata, distribution) {
+  if (distribution == "gamma") {
+    eta <- as.numeric(predict(model, newdata = newdata, re.form = NA,
+                              type = "link", allow.new.levels = TRUE))
+    return(exp(eta + .5 * random_variance_new_group(model, newdata)))
+  }
+  eta <- as.numeric(predict(model, newdata = newdata, re.form = NA,
+                            allow.new.levels = TRUE))
+  exp(eta + .5 * (random_variance_new_group(model, newdata) + stats::sigma(model)^2))
+}
+
+make_stratified_id_folds <- function(d, k = 5L, seed = 8104L) {
+  set.seed(seed)
+  id_group <- unique(data.frame(id = as.character(d$id), group_label = as.character(d$group_label)))
+  id_group <- id_group[!duplicated(id_group$id), , drop = FALSE]
+  id_group$fold <- NA_integer_
+  for (g in group_levels) {
+    ids <- id_group$id[id_group$group_label == g]
+    ids <- sample(ids)
+    id_group$fold[match(ids, id_group$id)] <- rep(seq_len(k), length.out = length(ids))
+  }
+  id_group
+}
+
+fold_map <- make_stratified_id_folds(analysis_9, k = 5L, seed = 8104L)
+analysis_9$cv_fold <- fold_map$fold[match(as.character(analysis_9$id), fold_map$id)]
+analysis_9_unscaled$cv_fold <- analysis_9$cv_fold
+cv_predictions <- vector("list", 5L)
+for (fold in seq_len(5L)) {
+  train <- analysis_9_unscaled[analysis_9_unscaled$cv_fold != fold, , drop = FALSE]
+  test <- analysis_9_unscaled[analysis_9_unscaled$cv_fold == fold, , drop = FALSE]
+  for (nm in adjustment_covariates) {
+    scale_mean <- mean(train[[nm]])
+    scale_sd <- stats::sd(train[[nm]])
+    train[[nm]] <- (train[[nm]] - scale_mean) / scale_sd
+    test[[nm]] <- (test[[nm]] - scale_mean) / scale_sd
+  }
+  cv_lmm <- fit_lmm(formula_m5_lmm, train)
+  cv_gamma <- lme4::glmer(formula_m5, data = train, family = Gamma(link = "log"),
+                          na.action = na.fail, control = glmer_control)
+  cv_predictions[[fold]] <- data.frame(
+    id = as.character(test$id), fold = fold, actual = test$cortisol,
+    M5_lognormal_comparator = predict_new_participant_mean(cv_lmm, test, "lognormal"),
+    M5_gamma = predict_new_participant_mean(cv_gamma, test, "gamma")
+  )
+  cat("Cortisol grouped CV fold", fold, "complete\n")
+}
+cv_predictions <- do.call(rbind, cv_predictions)
+score_model <- function(actual, predicted, model_name) {
+  ok <- is.finite(actual) & is.finite(predicted)
+  data.frame(
+    Model = model_name, N = sum(ok), RMSE = sqrt(mean((actual[ok] - predicted[ok])^2)),
+    MAE = mean(abs(actual[ok] - predicted[ok])),
+    Mean_error = mean(predicted[ok] - actual[ok]),
+    check.names = FALSE
+  )
+}
+cv_table <- rbind(
+  score_model(cv_predictions$actual, cv_predictions$M5_lognormal_comparator,
+              "M5 paired lognormal LMM"),
+  score_model(cv_predictions$actual, cv_predictions$M5_gamma, "M5 Gamma GLMM")
+)
+```
+
+```{r show-cross-validation}
+knitr::kable(cv_table, digits = 3,
+             caption = "Dự báo ngoài mẫu; RMSE/MAE thấp hơn thường tốt hơn")
+```
+
+### Validation bổ sung cho burden
+
+Cross-validation chia theo participant, nên toàn bộ lượt đo của một người nằm ở cùng một fold. Mỗi fold fit ordered-beta trên bốn phần dữ liệu và dự đoán người chưa gặp bằng fixed effects (random effects được đặt bằng 0); dự đoán đổi lại thang burden 1–101. RMSE/MAE đánh giá dự báo điểm, không kiểm tra độ phủ khoảng dự đoán.
+
+```{r burden-grouped-cross-validation}
+burden_fold_map <- make_stratified_id_folds(burden_analysis, k = 5L, seed = 8105L)
+burden_analysis$cv_fold <- burden_fold_map$fold[
+  match(as.character(burden_analysis$id), burden_fold_map$id)
+]
+burden_cv_predictions <- vector("list", 5L)
+for (fold in seq_len(5L)) {
+  train <- droplevels(burden_analysis[burden_analysis$cv_fold != fold, , drop = FALSE])
+  test <- burden_analysis[burden_analysis$cv_fold == fold, , drop = FALSE]
+  cv_burden_model <- glmmTMB::glmmTMB(
+    burden_treatment_formula, data = train,
+    family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+  )
+  predicted_01 <- as.numeric(stats::predict(
+    cv_burden_model, newdata = test, type = "response", re.form = NA,
+    allow.new.levels = TRUE
+  ))
+  burden_cv_predictions[[fold]] <- data.frame(
+    id = as.character(test$id), group_label = as.character(test$group_label),
+    fold = fold, actual = test$burden,
+    predicted = 1 + 100 * predicted_01
+  )
+  cat("Burden grouped CV fold", fold, "complete\n")
+}
+burden_cv_predictions <- do.call(rbind, burden_cv_predictions)
+burden_cv_table <- score_model(
+  burden_cv_predictions$actual, burden_cv_predictions$predicted,
+  "Ordered-beta GLMM, new participants"
+)
+burden_cv_plot <- ggplot2::ggplot(
+  burden_cv_predictions,
+  ggplot2::aes(x = actual, y = predicted, colour = group_label)
+) +
+  ggplot2::geom_point(alpha = .25, size = .8) +
+  ggplot2::geom_abline(slope = 1, intercept = 0, linetype = 2, colour = "grey35") +
+  ggplot2::coord_equal(xlim = c(1, 101), ylim = c(1, 101)) +
+  ggplot2::labs(title = "Burden: dự đoán cho participant chưa gặp",
+                subtitle = "Mỗi điểm là một outcome giữ lại; đường đứt là dự đoán hoàn hảo",
+                x = "Burden quan sát", y = "Burden dự đoán", colour = "Nhóm") +
+  ggplot2::theme_minimal(base_size = 11) +
+  ggplot2::theme(panel.grid.minor = ggplot2::element_blank())
+knitr::kable(burden_cv_table, digits = 3,
+             caption = "Validation burden theo participant; RMSE/MAE trên thang 1–101")
+print(burden_cv_plot)
+```
+
+## 5. Liên hệ giữa cortisol và burden
+
+Chỉ ghép hai kết quả khi **cùng participant, phase, day và moment**. Sau đó tách burden thành độ lệch của một lần đo so với trung bình của chính người đó (*within-person*) và trung bình của người đó so với trung bình mẫu (*between-person*). LRT chính kiểm tra hai thành phần liên hệ cùng lúc; p-value từng hệ số được hiệu chỉnh Holm trong từng mô hình. Các mô hình điều chỉnh theo nhóm, phase và giờ đo; đây là liên hệ quan sát, không phải quan hệ nhân quả.
+
+```{r paired-outcomes}
+pair_keys <- c("id", "phase", "time_day", "time_moment")
+cortisol_pair <- data.frame(
+  id = as.character(cortisol$id), phase = as.character(cortisol$phase),
+  time_day = as.integer(cortisol$time_day), time_moment = as.integer(cortisol$time_moment),
+  group_label = as.character(cortisol$group_label),
+  relativetime = suppressWarnings(as.numeric(cortisol$relativetime)),
+  cortisol = suppressWarnings(as.numeric(cortisol$cortisol))
+)
+burden_pair <- data.frame(
+  id = as.character(burden$id), phase = as.character(burden$phase),
+  time_day = as.integer(burden$time_day), time_moment = as.integer(burden$time_moment),
+  group_label = as.character(burden$group_label),
+  burden = suppressWarnings(as.numeric(burden$burden))
+)
+if (anyDuplicated(cortisol_pair[pair_keys]) || anyDuplicated(burden_pair[pair_keys])) {
+  stop("The paired-outcome join requires unique id/phase/day/moment keys in both files.")
+}
+paired_all <- merge(cortisol_pair, burden_pair, by = pair_keys, all = FALSE,
+                    suffixes = c("_cortisol", "_burden"), sort = FALSE)
+if (any(paired_all$group_label_cortisol != paired_all$group_label_burden, na.rm = TRUE)) {
+  stop("Group labels disagree between cortisol and burden at matched measurement keys.")
+}
+paired_all$group_label <- factor(paired_all$group_label_cortisol, levels = group_levels)
+paired_all$phase <- factor(paired_all$phase, levels = phase_levels)
+paired_all$cortisol <- paired_all$cortisol
+paired_all$burden_01 <- (paired_all$burden - 1) / 100
+paired_pairs <- paired_all[stats::complete.cases(
+  paired_all[c("id", "group_label", "phase", "time_day", "time_moment",
+               "relativetime", "cortisol", "burden_01")]
+), , drop = FALSE]
+paired_pairs <- paired_pairs[paired_pairs$cortisol > 0 &
+                               paired_pairs$burden_01 >= 0 & paired_pairs$burden_01 <= 1,
+                             , drop = FALSE]
+paired_pairs$id <- factor(paired_pairs$id)
+paired_pairs$day_id <- interaction(paired_pairs$id, paired_pairs$time_day,
+                                   drop = TRUE, lex.order = TRUE)
+paired_pairs$day_in_phase <- factor(ifelse(paired_pairs$time_day %in% c(1L, 3L), "Day 1",
+                                          ifelse(paired_pairs$time_day %in% c(2L, 4L), "Day 2", NA_character_)),
+                                   levels = c("Day 1", "Day 2"))
+paired_pairs$time_moment_factor <- factor(paired_pairs$time_moment)
+paired_pairs$log_cortisol <- log(paired_pairs$cortisol)
+# As above, /60 is a conditioning rescale, not a claim about source units.
+paired_pairs$relativetime_scaled <- paired_pairs$relativetime / 60
+
+person_burden_mean <- tapply(paired_pairs$burden, paired_pairs$id, mean)
+person_logcortisol_mean <- tapply(paired_pairs$log_cortisol, paired_pairs$id, mean)
+paired_pairs$burden_person_mean <- unname(person_burden_mean[as.character(paired_pairs$id)])
+paired_pairs$logcortisol_person_mean <- unname(person_logcortisol_mean[as.character(paired_pairs$id)])
+grand_burden_mean <- mean(person_burden_mean)
+grand_logcortisol_mean <- mean(person_logcortisol_mean)
+within_logcortisol_sd <- stats::sd(paired_pairs$log_cortisol - paired_pairs$logcortisol_person_mean)
+between_logcortisol_sd <- stats::sd(as.numeric(person_logcortisol_mean))
+if (!is.finite(within_logcortisol_sd) || within_logcortisol_sd <= 0 ||
+    !is.finite(between_logcortisol_sd) || between_logcortisol_sd <= 0) {
+  stop("Cannot scale within/between-person cortisol variation in matched data.")
+}
+paired_pairs$burden_within_10 <- (paired_pairs$burden - paired_pairs$burden_person_mean) / 10
+paired_pairs$burden_between_10 <- (paired_pairs$burden_person_mean - grand_burden_mean) / 10
+paired_pairs$cortisol_within_sd <- (paired_pairs$log_cortisol -
+                                      paired_pairs$logcortisol_person_mean) / within_logcortisol_sd
+paired_pairs$cortisol_between_sd <- (paired_pairs$logcortisol_person_mean -
+                                       grand_logcortisol_mean) / between_logcortisol_sd
+paired_pairs$relativetime_scaled_c <- paired_pairs$relativetime_scaled -
+  mean(paired_pairs$relativetime_scaled)
+
+pair_sample_table <- data.frame(
+  Step = c("Exact matched keys", "Both outcomes and time covariate observed"),
+  Rows = c(nrow(paired_all), nrow(paired_pairs)),
+  Participants = c(length(unique(paired_all$id)), length(unique(paired_pairs$id))),
+  check.names = FALSE
+)
+cat("Matched cortisol/burden rows:", nrow(paired_all),
+    "; paired complete rows:", nrow(paired_pairs),
+    "; participants:", length(unique(paired_pairs$id)), "\n")
+
+association_fixed <- paste(
+  "group_label * phase + time_moment_factor + day_in_phase +",
+  "splines::ns(relativetime_scaled_c, df = 3)"
+)
+association_random <- "+ (1 | id) + (1 | day_id)"
+formula_pair_log_lmm <- stats::as.formula(paste(
+  "log_cortisol ~", association_fixed,
+  "+ burden_within_10 + burden_between_10", association_random
+))
+formula_pair_gamma <- stats::as.formula(paste(
+  "cortisol ~", association_fixed,
+  "+ burden_within_10 + burden_between_10", association_random
+))
+formula_pair_burden <- stats::as.formula(paste(
+  "burden_01 ~", association_fixed,
+  "+ cortisol_within_sd + cortisol_between_sd", association_random
+))
+pair_cortisol_lmm <- fit_lmm(formula_pair_log_lmm, paired_pairs)
+pair_cortisol_gamma <- lme4::glmer(
+  formula_pair_gamma, data = paired_pairs, family = Gamma(link = "log"),
+  na.action = na.fail, control = glmer_control
+)
+pair_burden_ordbeta <- glmmTMB::glmmTMB(
+  formula_pair_burden, data = paired_pairs,
+  family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+)
+formula_pair_log_lmm_null <- stats::update(
+  formula_pair_log_lmm, . ~ . - burden_within_10 - burden_between_10
+)
+formula_pair_gamma_null <- stats::update(
+  formula_pair_gamma, . ~ . - burden_within_10 - burden_between_10
+)
+formula_pair_burden_null <- stats::update(
+  formula_pair_burden, . ~ . - cortisol_within_sd - cortisol_between_sd
+)
+pair_cortisol_lmm_null <- fit_lmm(formula_pair_log_lmm_null, paired_pairs)
+pair_cortisol_gamma_null <- lme4::glmer(
+  formula_pair_gamma_null, data = paired_pairs, family = Gamma(link = "log"),
+  na.action = na.fail, control = glmer_control
+)
+pair_burden_ordbeta_null <- glmmTMB::glmmTMB(
+  formula_pair_burden_null, data = paired_pairs,
+  family = glmmTMB::ordbeta(link = "logit"), na.action = na.fail
+)
+extract_nested_lrt <- function(reduced, full, model_label) {
+  comp <- compare_nested_likelihood(reduced, full)
+  p_col <- grep("Pr\\(>Chisq\\)", names(comp), value = TRUE)
+  stat_col <- intersect(c("Chisq", "LRT"), names(comp))
+  df_col <- intersect(c("Chi Df", "Chi.Df", "Df"), names(comp))
+  data.frame(
+    Model = model_label,
+    Statistic = if (length(stat_col)) comp[[stat_col[1]]][1] else NA_real_,
+    df = if (length(df_col)) comp[[df_col[1]]][1] else NA_real_,
+    p = if (length(p_col)) comp[[p_col[1]]][1] else NA_real_,
+    check.names = FALSE
+  )
+}
+association_joint_tests <- rbind(
+  extract_nested_lrt(pair_cortisol_lmm_null, pair_cortisol_lmm,
+                     "Lognormal LMM: both burden terms = 0"),
+  extract_nested_lrt(pair_cortisol_gamma_null, pair_cortisol_gamma,
+                     "Gamma GLMM: both burden terms = 0"),
+  extract_nested_lrt(pair_burden_ordbeta_null, pair_burden_ordbeta,
+                     "Ordered-beta: both cortisol terms = 0")
+)
+association_joint_tests$p_Holm <- stats::p.adjust(association_joint_tests$p, method = "holm")
+pair_association_random_boundary <- glmmTMB_random_boundary(
+  pair_burden_ordbeta, "Paired burden association model"
+)
+pair_lme_models <- list("Paired lognormal LMM" = pair_cortisol_lmm,
+                        "Paired Gamma GLMM" = pair_cortisol_gamma)
+pair_cortisol_random_table <- do.call(rbind, lapply(names(pair_lme_models), function(nm) {
+  model <- pair_lme_models[[nm]]
+  vc <- as.data.frame(lme4::VarCorr(model))
+  vc$Model <- nm
+  vc$Singular_fit <- lme4::isSingular(model, tol = 1e-4)
+  vc$Boundary_variance <- is.na(vc$var2) & vc$sdcor <= 1e-4
+  vc[, c("Model", "grp", "var1", "var2", "vcov", "sdcor",
+         "Boundary_variance", "Singular_fit")]
+}))
+
+extract_fixed_wald <- function(model, terms, model_label) {
+  if (inherits(model, "glmmTMB")) {
+    beta <- glmmTMB::fixef(model)$cond
+    V <- as.matrix(stats::vcov(model)$cond)
+  } else {
+    beta <- lme4::fixef(model)
+    V <- as.matrix(stats::vcov(model))
+  }
+  do.call(rbind, lapply(terms, function(term) {
+    if (!term %in% names(beta)) stop("Coefficient not found: ", term)
+    estimate <- unname(beta[term])
+    se <- sqrt(V[term, term])
+    data.frame(Model = model_label, Term = term, Estimate = estimate, SE = se,
+               CI_low = estimate - qnorm(.975) * se,
+               CI_high = estimate + qnorm(.975) * se,
+               Wald_p = 2 * pnorm(-abs(estimate / se)),
+               check.names = FALSE)
+  }))
+}
+association_cortisol <- rbind(
+  extract_fixed_wald(pair_cortisol_lmm, c("burden_within_10", "burden_between_10"),
+                     "Lognormal LMM"),
+  extract_fixed_wald(pair_cortisol_gamma, c("burden_within_10", "burden_between_10"),
+                     "Gamma GLMM")
+)
+association_cortisol$Cortisol_ratio <- exp(association_cortisol$Estimate)
+association_cortisol$Ratio_CI_low <- exp(association_cortisol$CI_low)
+association_cortisol$Ratio_CI_high <- exp(association_cortisol$CI_high)
+association_cortisol$p_Holm_within_model <- ave(
+  association_cortisol$Wald_p, association_cortisol$Model,
+  FUN = function(p) stats::p.adjust(p, method = "holm")
+)
+association_burden <- extract_fixed_wald(
+  pair_burden_ordbeta, c("cortisol_within_sd", "cortisol_between_sd"),
+  "Ordered-beta GLMM"
+)
+association_burden$Interpretation <- "Hệ số trên thang vị trí logit của ordered-beta"
+association_burden$p_Holm_within_model <- stats::p.adjust(
+  association_burden$Wald_p, method = "holm"
+)
+
+# Correct the lognormal likelihood to the cortisol scale before comparing AIC/BIC.
+pair_jacobian <- sum(log(paired_pairs$cortisol))
+association_family_comparison <- data.frame(
+  Model = c("Lognormal LMM (Jacobian corrected)", "Gamma GLMM"),
+  N = c(stats::nobs(pair_cortisol_lmm), stats::nobs(pair_cortisol_gamma)),
+  logLik_cortisol_scale = c(as.numeric(stats::logLik(pair_cortisol_lmm)) - pair_jacobian,
+                            as.numeric(stats::logLik(pair_cortisol_gamma))),
+  AIC_cortisol_scale = c(AIC(pair_cortisol_lmm) + 2 * pair_jacobian,
+                         AIC(pair_cortisol_gamma)),
+  BIC_cortisol_scale = c(BIC(pair_cortisol_lmm) + 2 * pair_jacobian,
+                         BIC(pair_cortisol_gamma)),
+  check.names = FALSE
+)
+
+association_plot <- ggplot2::ggplot(
+  paired_pairs,
+  ggplot2::aes(x = burden_within_10,
+               y = log_cortisol - logcortisol_person_mean, colour = group_label)
+) +
+  ggplot2::geom_point(alpha = .2, size = .8) +
+  ggplot2::geom_smooth(method = "loess", se = FALSE, linewidth = .7) +
+  ggplot2::facet_grid(phase ~ group_label) +
+  ggplot2::labs(
+    title = "Liên hệ trong cùng participant: burden và log-cortisol",
+    subtitle = "Mỗi điểm là lần đo ghép cùng ngày/thời điểm; đường trơn chỉ mang tính mô tả",
+    x = "Burden cao hơn trung bình cá nhân mỗi 10 điểm",
+    y = "Log-cortisol lệch khỏi trung bình cá nhân", colour = "Nhóm"
+  ) + ggplot2::theme_minimal(base_size = 10) +
+  ggplot2::theme(legend.position = "none", panel.grid.minor = ggplot2::element_blank())
+ggplot2::ggsave(file.path(figure_dir, "MUSED_cortisol_burden_within_person.png"),
+                association_plot, width = 10, height = 6, dpi = 180)
+```
+
+```{r show-paired-outcomes}
+knitr::kable(pair_sample_table, digits = 0,
+             caption = "Số cặp cortisol–burden ghép chính xác theo người/ngày/thời điểm")
+knitr::kable(association_cortisol, digits = 3,
+             caption = "Liên hệ cortisol với burden: hệ số và tỷ số cortisol mỗi 10 điểm burden")
+knitr::kable(association_burden, digits = 3,
+             caption = "Liên hệ burden với cortisol trong/giữa người tham gia")
+knitr::kable(association_joint_tests, digits = 3,
+             caption = "LRT kiểm tra đồng thời hai thành phần liên hệ within/between")
+knitr::kable(association_family_comparison, digits = 3,
+             caption = "So sánh lognormal LMM và Gamma GLMM sau hiệu chỉnh Jacobian")
+knitr::kable(pair_cortisol_random_table, digits = 5,
+             caption = "Kiểm tra random-effect boundary cho hai mô hình cortisol trên mẫu ghép")
+knitr::kable(pair_association_random_boundary, digits = 5,
+             caption = "Kiểm tra random-effect boundary của mô hình burden ordered-beta")
+knitr::include_graphics(file.path(figure_dir, "MUSED_cortisol_burden_within_person.png"))
+```
+
+## 6. Biểu đồ và chẩn đoán
+
+Biểu đồ đường so sánh hai phân phối trên thang cortisol gốc. Residual-vs-fitted và Q–Q plot giúp tìm xu hướng còn sót hoặc phần dư lệch đáng chú ý.
+
+
+```{r adjusted-predictions}
+# Standardized adjusted predictions for the matched M5 lognormal/Gamma pair.
+# Covariates are averaged over the pooled complete-case rows; random effects are
+# integrated analytically under their fitted Gaussian distributions.
+adjusted_predictions <- function(model, model_name, distribution) {
+  out <- list()
+  fixed_formula <- reformulas::nobars(stats::formula(model))
+  beta <- lme4::fixef(model)
+  V <- as.matrix(vcov(model))
+  for (g in group_levels) {
+    for (p in phase_levels) {
+      nd <- analysis_9
+      nd$group_label <- factor(g, levels = group_levels)
+      nd$phase <- factor(p, levels = phase_levels)
+      nd$post01 <- as.integer(p == "Post")
+      X <- model.matrix(fixed_formula, nd)
+      X <- X[, names(beta), drop = FALSE]
+      eta <- as.vector(X %*% beta)
+      v_re <- random_variance_new_group(model, nd)
+      v_extra <- v_re
+      if (distribution == "lognormal") v_extra <- v_extra + stats::sigma(model)^2
+      mu_i <- exp(eta + .5 * v_extra)
+      mu <- mean(mu_i)
+      gradient <- colMeans(X * mu_i)
+      se <- sqrt(max(0, as.numeric(t(gradient) %*% V %*% gradient)))
+      out[[length(out) + 1L]] <- data.frame(
+        Model = model_name, group_label = g, phase = p,
+        Estimate = mu, CI_low = max(0, mu - qnorm(.975) * se),
+        CI_high = mu + qnorm(.975) * se
+      )
+    }
+  }
+  do.call(rbind, out)
+}
+adjusted_table <- rbind(
+  adjusted_predictions(m5_lmm, "M5 paired lognormal LMM", "lognormal"),
+  adjusted_predictions(m5, "M5 Gamma GLMM", "gamma")
+)
+adjusted_table$phase <- factor(adjusted_table$phase, levels = phase_levels)
+adjusted_table$group_label <- factor(adjusted_table$group_label, levels = group_levels)
+adjusted_table$Model <- factor(adjusted_table$Model,
+                               levels = c("M5 paired lognormal LMM", "M5 Gamma GLMM"))
+interaction_plot <- ggplot2::ggplot(
+  adjusted_table,
+  ggplot2::aes(x = phase, y = Estimate, group = Model, colour = Model, linetype = Model)
+) +
+  ggplot2::geom_line(position = ggplot2::position_dodge(width = .12), linewidth = .8) +
+  ggplot2::geom_errorbar(ggplot2::aes(ymin = CI_low, ymax = CI_high), width = .06,
+                         position = ggplot2::position_dodge(width = .12), linewidth = .5) +
+  ggplot2::geom_point(position = ggplot2::position_dodge(width = .12), size = 2.5) +
+  ggplot2::facet_wrap(~ group_label) +
+  ggplot2::scale_colour_manual(values = c("#3B6FB6", "#C35A25")) +
+  ggplot2::scale_linetype_manual(values = c("solid", "dashed")) +
+  ggplot2::labs(
+    title = "Cortisol: adjusted Pre–Post estimates",
+    subtitle = "Matched random intercepts; 95% Wald CI for fixed effects",
+    x = "Phase", y = "Cortisol on the original scale", colour = "Model", linetype = "Model"
+  ) + ggplot2::theme_minimal(base_size = 11) +
+  ggplot2::theme(legend.position = "bottom", panel.grid.minor = ggplot2::element_blank())
+ggplot2::ggsave(file.path(figure_dir, "MUSED_cortisol_M5_family_comparison.png"),
+                interaction_plot, width = 9, height = 5.5, dpi = 180)
+if (interactive()) {
+  print(m4_diagnostics$residuals)
+  print(m4_diagnostics$qq)
+  print(m5_diagnostics$residuals)
+  print(interaction_plot)
+}
+```
+
+```{r show-plots, echo=FALSE, out.width="100%"}
+knitr::include_graphics(file.path(figure_dir, c(
+  "MUSED_cortisol_M5_family_comparison.png",
+  "M4_log_cortisol_residuals.png",
+  "M4_log_cortisol_qq.png",
+  "M5_gamma_cortisol_residuals.png"
+)))
+```
+
+## Lưu ý khi diễn giải
+
+- Fixed `group × phase` ước lượng **khác biệt trung bình giữa nhánh** trong thay đổi Pre–Post. Khoảng tin cậy của fixed effect phản ánh độ chính xác của trung bình; nó không khẳng định từng participant đều có cùng phản ứng.
+- Random slope theo nhánh và khoảng phân vị participant mô tả mức độ phân tán thay đổi Pre–Post. Khoảng này là phân bố random slope ước lượng, có điều kiện trên fixed effects; nó không phải khoảng tin cậy riêng cho từng người. Bootstrap đánh giá bằng chứng phương sai slope khác 0 ở biên. Giá trị phương sai sát 0 hoặc `Singular_fit = TRUE` nghĩa là dữ liệu chưa hỗ trợ cấu trúc random phức tạp; không diễn giải là đã chứng minh mọi người phản ứng giống hệt nhau.
+- Hai kiểm định bootstrap random slope theo nhánh được báo thêm p-value hiệu chỉnh Holm để hạn chế sai số do kiểm định hai phương sai.
+- Mỗi người chỉ nhận một nhánh, nên không quan sát được cả hai kết quả tiềm năng của cùng người. Do đó mô hình không ước lượng “hiệu quả điều trị nhân quả riêng” cho từng participant. Khả năng suy rộng tới người ngoài mẫu còn phụ thuộc tính đại diện; mẫu MUSED là phụ nữ có MDD.
+- Bootstrap hiện chạy 99 lần cho các so sánh M1–M3 và 199 lần cho slope theo nhánh. Đây là mức thăm dò để chạy notebook; trước báo cáo cuối nên tăng lên ít nhất 999, kiểm tra tỷ lệ fit thành công và báo sai số Monte Carlo.
+- M4 dùng backward AIC nên p-value của mô hình sau chọn biến mang tính thăm dò; dùng mô hình gọn đã định trước để diễn giải hiệu quả điều trị chính.
+- VIF được tính lại trực tiếp từ các dòng đầy đủ của 11 covariate; vì vậy có thể khác VIF trong file MD/EDA của bạn cùng nhóm nếu cách mã hóa hoặc tập complete-case khác. Dùng bảng VIF in ra từ notebook làm nguồn cho phiên chạy này.
+- Một số biến EMA là mức phân loại/ordinal nhưng file lưu bằng mã số; VIF tính như numeric chỉ là sàng lọc gần đúng. Nếu báo cáo VIF chính thức, hãy kiểm tra GVIF sau khi chuyển các biến phân loại sang factor và giải thích ngưỡng 4 là quy tắc làm việc của nhóm, không phải luật cứng.
+- `age`/`bmi` xuất hiện ở cả main và cortisol. Merge giữ cả hai bản; các mô hình cortisol dùng cột từ bảng cortisol. Không coi hai nguồn là đồng nhất nếu chưa đối chiếu.
+- CSV cortisol hiện có `time_moment` 2–6; notebook không tự tạo thời điểm 1. `relativetime` được mô tả là thời gian từ lúc thức dậy, nhưng cần đối chiếu data dictionary để xác nhận đơn vị; `/ 60` chỉ là rescale đầu vào spline, không diễn giải slope tuyến tính.
+- Cortisol và burden được ghép theo người, phase, ngày và moment; mẫu ghép chỉ gồm các thời điểm có mặt trong cả hai file. Hệ số within-person hỏi “khi burden của người này cao hơn thường lệ 10 điểm, cortisol có khác không?”; hệ số between-person hỏi “người có burden trung bình cao hơn có cortisol trung bình khác không?”. Không gộp hai câu hỏi thành một tương quan đơn.
+- Burden thiếu nhiều hơn ở Post (đặc biệt ở nhánh âm nhạc). Các GLMM dùng các outcome quan sát được và dựa vào giả định missing-at-random có điều kiện; báo cỡ mẫu thực tế, xem bảng thiếu dữ liệu và tránh kết luận chắc chắn nếu thiếu dữ liệu có thể phụ thuộc burden chưa quan sát.
+- Jacobian chỉ hiệu chỉnh log-likelihood/AIC/BIC khi so mô hình log-cortisol với mô hình cortisol gốc trên cùng các dòng. RMSE/MAE dùng dự đoán cortisol gốc nên so trực tiếp; AIC của mô hình trên mẫu hoặc response khác không được xếp chung.
+- Cortisol có nhịp ngày. Mô hình chính và phân tích ghép dùng natural spline 3 bậc tự do cho `relativetime`, đồng thời điều chỉnh `time_moment` và ngày thứ nhất/thứ hai trong phase. Các covariate hậu can thiệp chỉ được đưa vào nhóm mô hình độ nhạy.
+- Missingness cao hơn ở Post, đặc biệt ở nhánh âm nhạc. So sánh người có outcome ở cả hai phase chỉ là phân tích độ nhạy theo khả năng quan sát; nó không chứng minh giả định MAR và cũng không xử lý missing-not-at-random. Không nội suy burden/cortisol bị thiếu.
+- Validation burden mới chia fold theo participant và chấm điểm dự đoán fixed-effects với random effects bằng 0. Đây là kiểm tra dự báo ngoài mẫu cho người mới; chỉ báo RMSE/MAE, không báo coverage hay khoảng dự đoán.
+- M1–M3 và mô hình chính dùng chung mẫu cortisol có outcome và đủ biến thiết kế/thời gian. M4–M5 dùng mẫu complete-case covariate nhỏ hơn; khi so kết quả, lưu ý khác biệt có thể đến từ cả điều chỉnh lẫn thay đổi mẫu.

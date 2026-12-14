@@ -1,0 +1,268 @@
+---
+title: "MUSED 01 — Làm sạch và khám phá dữ liệu"
+subtitle: "Quarto notebook cho project GLMM/LMM"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    code-tools: true
+    code-copy: true
+    code-overflow: wrap
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+editor: source
+---
+
+# Khám phá bộ dữ liệu MUSED bằng R
+
+Báo cáo này dùng các bản dẫn xuất trong `derived/`. Nó mô tả cấu trúc, dữ liệu thiếu, phân bố burden/cortisol và thay đổi Pre–Post theo nhóm. Các biểu đồ là **EDA**, chưa phải kết quả kiểm định hay bằng chứng hiệu quả trị liệu.
+
+Trong RStudio, mở `MUSED-Study-Dataset.Rproj`, mở notebook này rồi chạy các chunk từ trên xuống. Biểu đồ hiện ở tab **Plots**; bấm **Render** để tạo báo cáo HTML.
+
+Nếu chưa có package cần thiết, cài một lần trong Console:
+
+```{r}
+#| eval: false
+install.packages(c("ggplot2", "knitr"))
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.width = 9, fig.height = 5, fig.align = "center",
+  out.width = "100%"
+)
+library(ggplot2)
+
+project_candidates <- unique(c(
+  normalizePath(getwd(), mustWork = FALSE),
+  normalizePath(file.path(getwd(), "Project", "MUSED-Study-Dataset"), mustWork = FALSE)
+))
+project_hits <- project_candidates[dir.exists(file.path(project_candidates, "dataverse_files"))]
+if (!length(project_hits)) {
+  stop("Mở MUSED-Study-Dataset.Rproj trong RStudio rồi chạy lại notebook này.")
+}
+project_dir <- normalizePath(project_hits[1], mustWork = TRUE)
+data_dir <- file.path(project_dir, "derived")
+
+# Rebuild the cleaned copies from untouched raw CSV files before exploring them.
+source(file.path(project_dir, "clean_MUSED_data.R"), local = FALSE)
+
+main <- read.csv(file.path(data_dir, "MUSED_main_clean.csv"), na.strings = c("", "NA"), stringsAsFactors = FALSE)
+burden <- read.csv(file.path(data_dir, "MUSED_momentary_burden_clean.csv"), na.strings = c("", "NA"), stringsAsFactors = FALSE)
+cortisol <- read.csv(file.path(data_dir, "MUSED_cortisol_clean.csv"), na.strings = c("", "NA"), stringsAsFactors = FALSE)
+missing <- read.csv(file.path(data_dir, "MUSED_missingness_by_variable.csv"), stringsAsFactors = FALSE)
+
+phase_levels <- c("Pre", "Post")
+group_levels <- c("Đối chứng: TAU", "Trị liệu âm nhạc + TAU")
+burden$phase <- factor(burden$phase, levels = phase_levels)
+cortisol$phase <- factor(cortisol$phase, levels = phase_levels)
+burden$group_label <- factor(burden$group_label, levels = group_levels)
+cortisol$group_label <- factor(cortisol$group_label, levels = group_levels)
+main$group_label <- factor(main$group_label, levels = group_levels)
+```
+
+## 1. Cấu trúc dữ liệu
+
+```{r structure-table}
+overview <- data.frame(
+  File = c("Main", "Momentary burden", "Cortisol"),
+  Rows = c(nrow(main), nrow(burden), nrow(cortisol)),
+  Participants = c(length(unique(main$id)), length(unique(burden$id)), length(unique(cortisol$id))),
+  `Missing outcome` = c("—", paste0(sum(is.na(burden$burden)), " / ", nrow(burden)),
+                        paste0(sum(is.na(cortisol$cortisol)), " / ", nrow(cortisol))),
+  check.names = FALSE
+)
+knitr::kable(overview, caption = "Số dòng, số người và kết quả bị thiếu trong mỗi file")
+```
+
+Các phép đo lặp đi theo cấu trúc **người → ngày → thời điểm trong ngày**. Khi mô hình hóa, các dòng của cùng một người/ngày có liên hệ với nhau; không nên xem chúng như các người độc lập.
+
+## 2. Dữ liệu thiếu
+
+Trong file main gốc, `group` trống ở cả 102 người. Bản dẫn xuất đã ghép nhóm theo `id` từ burden và kiểm tra lại với cortisol; nhóm được khôi phục cho đủ 102 người.
+
+```{r missingness-chart, fig.height=7, fig.cap="Tỷ lệ dữ liệu thiếu ở một số biến"}
+focus_keys <- c(
+  "main.group", "main.BDI_post", "main.HDRS_post", "main.TICS_post",
+  "main.HRV_mesor_post", "burden.burden", "cortisol.cortisol",
+  "cortisol.momentary_food_intake", "cortisol.momentary_caffeine_intake"
+)
+label_map <- c(
+  "main.group" = "Main: group gốc",
+  "main.BDI_post" = "Main: BDI Post",
+  "main.HDRS_post" = "Main: HDRS Post",
+  "main.TICS_post" = "Main: TICS Post",
+  "main.HRV_mesor_post" = "Main: HRV Post",
+  "burden.burden" = "Burden",
+  "cortisol.cortisol" = "Cortisol",
+  "cortisol.momentary_food_intake" = "Cortisol file: food intake",
+  "cortisol.momentary_caffeine_intake" = "Cortisol file: caffeine"
+)
+missing_plot <- missing[paste(missing$file, missing$variable, sep = ".") %in% focus_keys, ]
+missing_plot$key <- paste(missing_plot$file, missing_plot$variable, sep = ".")
+missing_plot$label <- unname(label_map[missing_plot$key])
+missing_plot$label <- factor(missing_plot$label, levels = missing_plot$label[order(missing_plot$percent)])
+
+ggplot(missing_plot, aes(x = percent, y = label)) +
+  geom_col(fill = "#C66B2F", width = 0.72) +
+  geom_text(aes(label = paste0(percent, "% (", missing, "/", total, ")")),
+            hjust = -0.08, size = 3.3) +
+  scale_x_continuous(limits = c(0, 115), breaks = seq(0, 100, 20)) +
+  labs(title = "Một số biến có dữ liệu thiếu", x = "% thiếu", y = NULL) +
+  theme_minimal(base_size = 11)
+```
+
+Burden thiếu 470/2.448 điểm. Cortisol thiếu 43/1.642 kết quả trong những dòng đã có. Tỷ lệ thiếu burden ở Post cao hơn Pre, nên cần báo cáo và xem xét trong phân tích độ nhạy; không tự điền các ô thiếu bằng trung bình.
+
+```{r phase-missingness, fig.cap="Tỷ lệ kết quả thiếu theo nhóm và giai đoạn"}
+missing_by_phase <- function(data, outcome, outcome_name) {
+  x <- data.frame(
+    group_label = data$group_label,
+    phase = data$phase,
+    missing = is.na(data[[outcome]])
+  )
+  z <- aggregate(missing ~ group_label + phase, data = x, FUN = mean)
+  z$percent <- 100 * z$missing
+  z$outcome <- outcome_name
+  z
+}
+missing_phase <- rbind(
+  missing_by_phase(burden, "burden", "Burden"),
+  missing_by_phase(cortisol, "cortisol", "Cortisol")
+)
+missing_phase$phase <- factor(missing_phase$phase, levels = phase_levels)
+
+ggplot(missing_phase, aes(x = phase, y = percent, fill = group_label)) +
+  geom_col(position = position_dodge(width = 0.76), width = 0.68) +
+  geom_text(aes(label = paste0(round(percent, 1), "%")),
+            position = position_dodge(width = 0.76), vjust = -0.35, size = 3) +
+  facet_wrap(~ outcome, scales = "free_y") +
+  scale_fill_manual(values = c("#4C78A8", "#C66B2F")) +
+  labs(title = "Tỷ lệ thiếu theo nhóm và giai đoạn", x = "Giai đoạn", y = "% kết quả thiếu", fill = "Nhóm") +
+  theme_minimal(base_size = 11)
+```
+
+## 3. Phân bố kết quả
+
+Mỗi quan sát trong histogram là một **lần đo**. Vì một người có nhiều lần đo, các histogram này chỉ mô tả phân bố dữ liệu thô; chúng không kiểm tra giả định chuẩn của phần dư trong mô hình.
+
+```{r burden-distribution, fig.cap="Phân bố các lần đo momentary burden"}
+ggplot(burden[!is.na(burden$burden), ], aes(x = burden)) +
+  geom_histogram(bins = 30, fill = "#4C78A8", color = "white") +
+  labs(title = "Phân bố momentary burden", x = "Điểm burden theo file", y = "Số lần đo") +
+  theme_minimal(base_size = 11)
+```
+
+```{r cortisol-distribution, fig.cap="Phân bố các lần đo cortisol"}
+ggplot(cortisol[!is.na(cortisol$cortisol), ], aes(x = cortisol)) +
+  geom_histogram(bins = 30, fill = "#C66B2F", color = "white") +
+  labs(title = "Phân bố cortisol", x = "Cortisol theo file", y = "Số lần đo") +
+  theme_minimal(base_size = 11)
+```
+
+Các biểu đồ này giúp xem có lệch hoặc đuôi dài để cân nhắc ứng viên LMM, log-LMM hay Gamma GLMM. Quyết định cuối cùng còn cần kiểm tra phần dư và độ phù hợp của mô hình.
+
+## 4. Thay đổi Pre–Post theo nhóm
+
+Trước khi tính trung bình nhóm, tui lấy trung bình các lần đo của **từng người trong mỗi giai đoạn**. Vì vậy mỗi người được tính tối đa một lần ở Pre và một lần ở Post. Các vạch dọc là khoảng tin cậy bootstrap 95% trên người tham gia; đây vẫn là mô tả, chưa phải kiểm định `group × phase`.
+
+```{r participant-trajectories, fig.height=5.5, fig.cap="Quỹ đạo từng người và trung bình nhóm từ Pre đến Post"}
+participant_means <- function(data, outcome, outcome_name) {
+  keep <- data[!is.na(data[[outcome]]) & !is.na(data$phase) & !is.na(data$group_label), ]
+  z <- aggregate(keep[[outcome]],
+                 by = list(id = keep$id, group_label = keep$group_label, phase = keep$phase),
+                 FUN = mean)
+  names(z)[4] <- "value"
+  z$outcome <- outcome_name
+  z
+}
+
+person_means <- rbind(
+  participant_means(burden, "burden", "Burden"),
+  participant_means(cortisol, "cortisol", "Cortisol")
+)
+person_means$phase <- factor(person_means$phase, levels = phase_levels)
+
+set.seed(2026)
+summary_rows <- list()
+for (outcome_name in unique(person_means$outcome)) {
+  for (group_name in group_levels) {
+    for (phase_name in phase_levels) {
+      values <- person_means$value[
+        person_means$outcome == outcome_name &
+          person_means$group_label == group_name &
+          person_means$phase == phase_name
+      ]
+      values <- values[is.finite(values)]
+      if (length(values) == 0L) next
+      boot <- replicate(2000, mean(sample(values, length(values), replace = TRUE)))
+      limits <- quantile(boot, c(0.025, 0.975), names = FALSE)
+      summary_rows[[length(summary_rows) + 1L]] <- data.frame(
+        outcome = outcome_name, group_label = group_name, phase = phase_name,
+        n = length(values), mean = mean(values), lower = limits[1], upper = limits[2]
+      )
+    }
+  }
+}
+group_summary <- do.call(rbind, summary_rows)
+group_summary$phase <- factor(group_summary$phase, levels = phase_levels)
+
+ggplot() +
+  geom_line(data = person_means,
+            aes(x = phase, y = value, group = id, color = group_label),
+            alpha = 0.16, linewidth = 0.4) +
+  geom_errorbar(data = group_summary,
+                aes(x = phase, ymin = lower, ymax = upper, color = group_label),
+                width = 0.10, linewidth = 0.65) +
+  geom_line(data = group_summary,
+            aes(x = phase, y = mean, group = group_label, color = group_label),
+            linewidth = 1.05) +
+  geom_point(data = group_summary,
+             aes(x = phase, y = mean, color = group_label), size = 2.1) +
+  facet_wrap(~ outcome, scales = "free_y", nrow = 1) +
+  scale_color_manual(values = c("#4C78A8", "#C66B2F")) +
+  labs(title = "Quỹ đạo từng người và trung bình nhóm",
+       subtitle = "Đường mờ = trung bình mỗi người theo giai đoạn; điểm/vạch = trung bình nhóm và bootstrap 95% CI",
+       x = "Giai đoạn", y = "Trung bình trên thang đo gốc", color = "Nhóm") +
+  theme_minimal(base_size = 11)
+```
+
+```{r phase-summary-table}
+summary_table <- group_summary
+summary_table$mean <- round(summary_table$mean, 2)
+summary_table$lower <- round(summary_table$lower, 2)
+summary_table$upper <- round(summary_table$upper, 2)
+knitr::kable(summary_table,
+             col.names = c("Outcome", "Nhóm", "Giai đoạn", "Số người", "Trung bình", "CI 2.5%", "CI 97.5%"),
+             caption = "Mỗi người chỉ đóng góp một giá trị trung bình trong từng giai đoạn")
+```
+
+Những đường cá nhân không song song gợi ý mức thay đổi có thể khác nhau giữa người tham gia—ý tưởng trực quan của random slope. Random slope chỉ được xác nhận bằng mô hình, không phải bằng hình này.
+
+## 5. Cortisol theo mã thời điểm
+
+```{r cortisol-time-moment, fig.height=5, fig.cap="Cortisol theo mã thời điểm trong file"}
+cortisol_plot <- cortisol[!is.na(cortisol$cortisol) & !is.na(cortisol$time_moment), ]
+cortisol_plot$moment_code <- factor(cortisol_plot$time_moment,
+                                   levels = sort(unique(cortisol_plot$time_moment)))
+ggplot(cortisol_plot, aes(x = moment_code, y = cortisol, fill = phase)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.8) +
+  facet_wrap(~ group_label) +
+  scale_fill_manual(values = c("#8FB0D3", "#E6A276")) +
+  labs(title = "Cortisol theo mã time_moment", x = "Mã thời điểm trong file", y = "Cortisol theo file", fill = "Giai đoạn") +
+  theme_minimal(base_size = 11)
+```
+
+CSV cortisol chỉ có mã `time_moment` từ 2 đến 6. Tui giữ nguyên mã trong biểu đồ, chưa đổi thành giờ hoặc tự tạo mã 1. Cần đối chiếu tài liệu mô tả dữ liệu trước khi giải nghĩa thời điểm.
+
+## Ý nghĩa cho project
+
+- Nhóm điều trị và giai đoạn là fixed effects; `group × phase` là câu hỏi so sánh thay đổi giữa hai nhóm.
+- ID, ngày và thời điểm phản ánh các phép đo lặp/lồng nhau; mixed model sẽ xử lý phụ thuộc này bằng random effects.
+- Các hình mới giúp mô tả dữ liệu và hình thành mô hình ứng viên. Chúng chưa thay thế việc fit LMM/GLMM, kiểm tra giả định, so sánh mô hình hay validation.
+- Burden có nhiều missing hơn ở Post. Cần báo số quan sát thực tế trong mô hình và làm phân tích độ nhạy; không tự điền missing.
+- Bộ MUSED tập trung vào trầm cảm và stress. Không nên diễn giải các outcome này thành thang lo âu đo trước–sau.

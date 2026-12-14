@@ -1,21 +1,32 @@
-# Downloaded source data (obtain from the heiDATA DOI listed in README.md)
-/data/*
-!/data/.gitkeep
+# Downloaded source data are obtained from the heiDATA DOI in README.md.
+/MUSED-Study-Dataset/dataverse_files/*
+!/MUSED-Study-Dataset/dataverse_files/.gitkeep
 
-# Generated parametric-bootstrap caches
+# Cleaning and modelling outputs are reproducible from the source scripts.
+/MUSED-Study-Dataset/derived/*
+!/MUSED-Study-Dataset/derived/.gitkeep
+/MUSED-Study-Dataset/MUSED_01_Data_and_EDA_files/
+/MUSED-Study-Dataset/MUSED_02_Mixed_Models_and_Validation_files/
+/MUSED-Study-Dataset/*.html
+
+# Rendered figures beside the final QMD.
+/mused_modeling_20261213_v1_en_files/
+
+# Parametric-bootstrap caches created by the final report.
 /mused_modeling_20261213_M3.csv
 /mused_modeling_20261213_B2.csv
 /mused_modeling_20261213_C1.csv
 /mused_modeling_20261213_Y1.csv
 
-# Local R and editor state
+# Local R, RStudio, and operating-system state.
 .Rhistory
 .Rapp.history
 .RData
+.Rproj.user/
 .DS_Store
 .vscode/
 
-# Quarto and LaTeX build artifacts
+# Quarto and LaTeX build artifacts.
 *_cache/
 _freeze/
 *.aux
@@ -23,9 +34,7 @@ _freeze/
 *.out
 *.toc
 
-# Earlier drafts and supporting notes kept locally
+# Supplementary drafts and notes kept outside the published project.
 /MUSED_M1_M5_Equations.md
-/MUSED_cortisol_M1_M5.qmd
-/MUSED_two_questions_compact.qmd
 /R_Packages_Minimal_Code_GLMM.md
 /mused_modeling_20261213_v1.pdf
