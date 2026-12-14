@@ -1,0 +1,24 @@
+# Downloaded source data (obtain from the heiDATA DOI listed in README.md)
+/data/*
+!/data/.gitkeep
+
+# Generated parametric-bootstrap caches
+/mused_modeling_20261213_M3.csv
+/mused_modeling_20261213_B2.csv
+/mused_modeling_20261213_C1.csv
+/mused_modeling_20261213_Y1.csv
+
+# Local R and editor state
+.Rhistory
+.Rapp.history
+.RData
+.DS_Store
+.vscode/
+
+# Quarto and LaTeX build artifacts
+*_cache/
+_freeze/
+*.aux
+*.log
+*.out
+*.toc

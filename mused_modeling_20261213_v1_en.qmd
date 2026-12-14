@@ -1,0 +1,425 @@
+---
+title: "MUSED data analysis"
+subtitle: "Individual changes and the association between cortisol and burden"
+format:
+  pdf:
+    latex-auto-install: false
+    pdf-engine: xelatex
+    mainfont: "Times New Roman"
+    geometry: margin=22mm
+    papersize: a4
+    fontsize: 11pt
+    colorlinks: true
+    include-in-header:
+      text: |
+        \usepackage{booktabs}
+        \definecolor{accent}{HTML}{00695F}
+        \addtokomafont{disposition}{\rmfamily\color{accent}}
+params:
+  rebuild_bootstrap: false
+  bootstrap_replicates: 999
+execute-dir: file
+execute:
+  echo: false
+  message: false
+  warning: true
+  error: false
+---
+
+```{r setup, include=FALSE}
+library(dplyr)
+library(tidyr)
+library(lme4)
+library(glmmTMB)
+library(splines)
+library(ggplot2)
+
+# Find this QMD from Quarto, the active RStudio editor, or common workspace roots.
+qmd_path <- tryCatch(knitr::current_input(), error = function(e) "")
+if (is.null(qmd_path) || !length(qmd_path) || is.na(qmd_path) || !nzchar(qmd_path)) {
+  qmd_path <- if (requireNamespace("rstudioapi", quietly = TRUE) &&
+                  rstudioapi::isAvailable()) {
+    rstudioapi::getSourceEditorContext()$path
+  } else ""
+}
+if (is.null(qmd_path) || !length(qmd_path) || is.na(qmd_path[[1]]) || !nzchar(qmd_path[[1]])) {
+  qmd_path <- ""
+} else {
+  qmd_path <- qmd_path[[1]]
+}
+if (!nzchar(qmd_path) || !file.exists(qmd_path)) {
+  qmd_name <- "mused_modeling_20261213_v1_en.qmd"
+  candidates <- c(
+    file.path(getwd(), qmd_name),
+    file.path(getwd(), "Project Solution", qmd_name),
+    file.path(dirname(getwd()), "Project Solution", qmd_name),
+    file.path(path.expand("~"), "Math Uni Sydney", "Project Solution", qmd_name)
+  )
+  candidates <- candidates[file.exists(candidates)]
+  if (!length(candidates)) stop("Không xác định được thư mục chứa file QMD đang chạy.")
+  qmd_path <- candidates[[1]]
+}
+qmd_dir <- dirname(normalizePath(qmd_path, mustWork = TRUE))
+helper_path <- file.path(qmd_dir, "scripts", "mused_helpers.R")
+if (!file.exists(helper_path)) stop("Không tìm thấy helper script: ", helper_path)
+source(helper_path, local = knitr::knit_global())
+
+dataset_files <- c(
+  "MUSED_main_2024-11-03.csv",
+  "MUSED_cortisol_2024_11-03.csv",
+  "MUSED_momentary burden_2024-11-03.csv"
+)
+dataset_candidates <- c(
+  file.path(qmd_dir, "data"),
+  file.path(qmd_dir, "..", "Project", "MUSED-Study-Dataset", "dataverse_files"),
+  file.path(qmd_dir, "MUSED-Study-Dataset", "dataverse_files"),
+  file.path(dirname(qmd_dir), "Project", "MUSED-Study-Dataset", "dataverse_files")
+)
+has_all_data <- vapply(dataset_candidates, function(path) {
+  dir.exists(path) && all(file.exists(file.path(path, dataset_files)))
+}, logical(1))
+data_dir <- dataset_candidates[has_all_data][1]
+if (is.na(data_dir)) {
+  stop("Download the three MUSED CSV files into the repository's data/ folder. See README.md.")
+}
+english_metrics <- function(...) {
+  out <- metrics(...)
+  names(out)[c(1, ncol(out))] <- c("Model", "Boundary")
+  out$Boundary <- ifelse(out$Boundary == "C\u00f3", "Yes", "No")
+  out
+}
+options(na.action = "na.fail")
+```
+
+# From research questions to statistical tests
+
+**Question 1.** Does the change from pre- to post-intervention vary across participants for cortisol or self-reported burden? Each participant received only one treatment, so we cannot observe how that same person would have responded to the other treatment.
+
+**Question 2.** When someone feels more burdened than usual, does their cortisol level also differ from usual? Do people with higher average burden have different cortisol levels from those with lower average burden?
+
+**Workflow.** Read the three tables, verify treatment groups and matching keys, and build separate and paired samples. Fit models by maximum likelihood (ML), check convergence, compare AIC and BIC, and test associations and variation in individual changes separately.
+
+## Step 1 · Read the CSV files and remove the row index
+
+```{r read-csv}
+read_mused <- function(file) {
+  path <- file.path(data_dir, file)
+  read.csv(path)[-1] |> janitor::clean_names()
+}
+people <- read_mused("MUSED_main_2024-11-03.csv")
+cort <- read_mused("MUSED_cortisol_2024_11-03.csv")
+bur <- read_mused("MUSED_momentary burden_2024-11-03.csv")
+```
+
+The main table has one row per participant. The other tables contain repeated measurements. We keep only the variables each analysis needs so that missing values in unrelated columns do not exclude observations.
+
+## Step 2 · Align treatment groups, phases and study days
+
+```{r normalize}
+C <- cort |> transmute(id, time_day, time_moment, arm = group,
+  post = time_pre_post == "post", x = relativetime/60, cortisol) |> design()
+B <- bur |> transmute(id, time_day, time_moment,
+  arm = c("KG","IG")[group+1], post = time_pre_post,
+  burden, Y = (burden-1)/100) |> design()
+```
+
+```{r check-groups}
+stopifnot(all(cort$time_pre_post %in% c("pre","post")),
+          all(bur$group %in% 0:1), !anyDuplicated(people$id))
+arms <- distinct(B, id, arm)
+people <- people |> mutate(id = factor(id)) |> select(-group) |>
+  left_join(arms, by = "id", relationship = "one-to-one")
+stopifnot(!anyNA(people$arm), all(C$id %in% people$id),
+          all(B$id %in% people$id), all(B$Y[!is.na(B$Y)] %in% (0:100/100)))
+```
+
+KG received treatment as usual (TAU). IG received music therapy in addition to TAU. The main table lacks group labels, so we use the burden table and check agreement with the cortisol table. We code Pre as 0 and Post as 1. Days 1 and 3 start the two phases. Dividing minutes since waking by 60 gives hours.
+
+## Step 3 · Match measurements one to one
+
+```{r matched}
+key <- c("id","post","time_day","time_moment")
+for (d in list(C,B)) stopifnot(!anyNA(d[key]), !anyDuplicated(d[key]),
+  !anyNA(d$arm), all(d$post == (d$time_day > 2)))
+matched <- C |> inner_join(select(B, all_of(key), arm, burden, Y),
+  by = key, relationship = "one-to-one", suffix = c("", "_b"))
+stopifnot(nrow(matched)==nrow(C), all(matched$arm==matched$arm_b),
+          all(na.omit(C$cortisol)>0))
+```
+
+```{r samples}
+C <- drop_na(C) |> droplevels()
+B <- drop_na(B) |> droplevels()
+# Preserve the string ordering of IDs used in the MUSED.tex simulations.
+P <- drop_na(matched) |> droplevels() |>
+  mutate(id=factor(as.character(id)),
+         day_id=interaction(id,time_day,drop=TRUE,lex.order=TRUE))
+stopifnot(nrow(C)==1599,nrow(B)==1978,nrow(P)==1570,n_distinct(P$id)==96)
+```
+
+```{r sample-sizes}
+sizes <- function(d) c(nrow(d),n_distinct(d$id),sum(rowSums(table(d$id,d$post)>0)==2))
+tab(data.frame(Sample=c("Cortisol","Burden","Paired"),
+  setNames(as.data.frame(t(sapply(list(C,B,P),sizes))),
+           c("Observations","Participants","Both phases"))))
+```
+
+Of the `r nrow(matched)` matched pairs, `r nrow(matched)-nrow(P)` lack required data. Participants observed in only one phase still contribute information about that phase. Interpret the results cautiously because more burden scores are missing at Post.
+
+\newpage
+
+# Figure 1 · Cortisol by participant
+
+Each panel represents one of the 96 participants with valid cortisol data. The horizontal axis shows minutes since waking. Lines connect observations from the same day only.
+
+```{r facet-cortisol, fig.width=7.4, fig.height=9.3, out.width="96%"}
+facet_id(C, x*60, cortisol, "Minutes since waking", "Cortisol") +
+  scale_x_continuous(breaks=c(0,600,1200))
+```
+
+\newpage
+
+# Figure 2 · Burden by participant
+
+The 100 panels show participants with valid burden scores. The horizontal axis shows measurement order within each day because the table lacks time since waking. A single color indicates data from only one phase.
+
+```{r facet-burden, fig.width=7.4, fig.height=9.3, out.width="96%"}
+facet_id(B, time_moment, burden, "Measurement order within day", "Burden") +
+  scale_x_continuous(breaks=c(1,3,6)) +
+  scale_y_continuous(limits=c(1,101),breaks=c(1,51,101))
+```
+
+\newpage
+
+# Question 1 · Does change vary across participants?
+
+## Step 4 · Choose the distribution and response scale
+
+Let $G=1$ for IG, $P=1$ for Post and $D=1$ on the second day of each phase. The indicators $I_m$ identify measurement occasions, with the first observed occasion $m_0$ in each sample as the reference. The three functions $h_j$ form a natural spline basis for time $x$.
+
+$$
+F=\beta_0+\beta_G G+\beta_P P+\beta_{GP}GP+\beta_D D+
+\sum_{m\ne m_0}\delta_m I_m,\quad S(x)=\sum_{j=1}^3\gamma_j h_j(x).
+$$
+
+Cortisol is positive and right-skewed. A Gamma model with a log link keeps the predicted mean positive. For burden, we fit a Gaussian model to $Y=(B-1)/100$. Multiply differences by 100 to recover the original score units. Gaussian predictions can fall outside $[0,1]$.
+
+$$
+\begin{aligned}
+\mathrm{M2}:\quad\log E(C\mid X,\mathbf u)&=F+S(x)+u_i+v_{id},\\
+\mathrm{M3}:\quad\log E(C\mid X,\mathbf u)&=F+S(x)+u_i+v_{id}+b_iP,\\
+\mathrm{B1}:\quad Y&=F+u_i+v_{id}+\varepsilon,\\
+\mathrm{B2}:\quad Y&=F+u_i+v_{id}+b_iP+\varepsilon.
+\end{aligned}
+$$
+
+We estimate coefficients separately for each outcome. The random intercepts $u_i$ and $v_{id}$ capture deviations for participant $i$ and day $d$ within that participant. The random slope $b_i$ captures individual differences in Pre–Post change. These effects are normally distributed with mean zero. We allow $u_i$ and $b_i$ to correlate. The Gaussian residual is $\varepsilon$.
+
+## Step 5 · Fit both random-effects structures by ML
+
+```{r models}
+fc <- cortisol ~ arm*post + visit + day + ns(x,3) + (1|id) + (1|day_id)
+fb <- Y ~ arm*post + visit + day + (1|id) + (1|day_id)
+M2 <- gamma_fit(fc,C)
+M3 <- gamma_fit(with_slope(fc),C)
+B1 <- normal_fit(fb,B)
+B2 <- normal_fit(with_slope(fb),B)
+tab(english_metrics(M2=M2,M3=M3,B1=B1,B2=B2))
+```
+
+Compare models fitted to the same outcome and observations. Lower AIC and BIC are preferable. The Gamma link transforms the mean, so no Jacobian adjustment is needed. For a linear mixed model fitted by ML to $\ln C$, add $2\sum\ln C$ to both criteria before comparing them with the Gamma model on $C$.
+
+## Step 6 · Test whether mean change differs by group
+
+```{r wald}
+tab(bind_rows(wald(M3,"armIG:post","Ratio of cortisol ratios"),
+              wald(B2,"armIG:post","Burden points",100)),4)
+```
+
+The Wald test uses $Z=\widehat\beta_{GP}/SE(\widehat\beta_{GP})$ to test $H_0:\beta_{GP}=0$ against $H_1:\beta_{GP}\ne0$. The 95% confidence intervals include 1 for the ratio of Post/Pre cortisol ratios and 0 for the difference in burden changes. Neither outcome shows clear evidence of a group difference in change at the 5% level. We test variation across participants separately below.
+
+\newpage
+# Question 2 · Are cortisol and burden associated?
+
+## Step 7 · Separate within- and between-person variation
+
+Let $L=\ln C$. A bar with subscript $i$ denotes a participant’s mean. Each participant contributes equally to the grand mean.
+
+$$
+W_B=(B-\bar B_i)/10,\quad A_B=(\bar B_i-\bar B)/10,\quad
+W_C=(L-\bar L_i)/s_W,\quad A_C=(\bar L_i-\bar L)/s_A.
+$$
+
+```{r center}
+means <- P |> group_by(id) |> summarise(Bm=mean(burden),Lm=mean(log(cortisol)))
+P <- P |> left_join(means,by="id",relationship="many-to-one") |>
+  mutate(WB=(burden-Bm)/10, AB=(Bm-mean(means$Bm))/10,
+         WC=(log(cortisol)-Lm)/sd(log(cortisol)-Lm),
+         AC=(Lm-mean(means$Lm))/sd(means$Lm), x=x-mean(x))
+```
+
+For example, a score of 50 for someone who averages 40 gives $W_B=1$. For log cortisol, $s_W$ is the standard deviation of deviations from individual means, and $s_A$ is the standard deviation of individual means.
+
+## Step 8 · Add a random slope for each outcome
+
+Let $R=F+S(x)+u_i+v_{id}+b_iP$. Omit $b_iP$ for the random-intercept models. Both outcomes use the same structure for $R$, with separate parameter estimates.
+
+$$
+\begin{aligned}
+\log E(C\mid X,\mathbf u)&=R+\lambda_W W_B+\lambda_A A_B,\\
+Y&=R+\theta_W W_C+\theta_A A_C+\varepsilon.
+\end{aligned}
+$$
+
+```{r paired-models}
+pc <- update(fc,.~.+WB+AB)
+pb <- update(fb,.~.+ns(x,3)+WC+AC)
+C0 <- gamma_fit(pc,P)
+C1 <- gamma_fit(with_slope(pc),P)
+Y0 <- normal_fit(pb,P)
+Y1 <- normal_fit(with_slope(pb),P)
+tab(english_metrics(C0=C0,C1=C1,Y0=Y0,Y1=Y1))
+```
+
+C0 and Y0 include random intercepts for participants and days within participants. C1 and Y1 add a random Pre–Post slope. Both AIC and BIC decrease for each outcome.
+
+## Step 9 · Remove both association terms and retain the random effects
+
+```{r lrt}
+cn <- gamma_fit(fc,P)
+yn <- normal_fit(update(fb,.~.+ns(x,3)),P)
+cs <- gamma_fit(with_slope(fc),P)
+ys <- normal_fit(with_slope(update(fb,.~.+ns(x,3))),P)
+```
+
+```{r joint-tests}
+Tobs <- c(lrt(cn,C0),lrt(cs,C1),lrt(yn,Y0),lrt(ys,Y1))
+tab(data.frame(Model=c("C0","C1","Y0","Y1"),LRT=Tobs,
+               p=pchisq(Tobs,2,lower.tail=FALSE)),4)
+```
+
+Under $H_0$, both association coefficients are zero. Under $H_1$, at least one differs from zero. The likelihood-ratio statistic $T=2(\ell_{\mathrm{full}}-\ell_{\mathrm{reduced}})$ approximately follows $\chi^2_2$ under $H_0$. Neither direction shows clear evidence of an association. Simultaneous measurements cannot establish causal direction.
+
+\newpage
+
+# Coefficient estimates and convergence
+
+\begingroup\small
+
+## Step 10 · Apply Wald tests and the Holm correction
+
+```{r coefficients}
+tab(bind_rows(wald(C1,c("WB","AB"),c("C within","C between")),
+              wald(Y1,c("WC","AC"),c("B within","B between"),100)),4)
+```
+
+Each row tests whether one coefficient differs from zero. Low and High give unadjusted 95% Wald limits. We apply Holm’s correction to the two tests for each outcome separately. Within a person, a 10-point increase in burden corresponds to an estimated 1% increase in mean cortisol. A one-standard-deviation increase in log cortisol corresponds to an estimated 1.82-point increase in burden. Neither association reaches the 5% threshold after adjustment.
+
+## Step 11 · Distinguish convergence from a boundary estimate
+
+```{r convergence}
+fits <- list(M2,M3,B1,B2,C0,C1,Y0,Y1,cn,cs,yn,ys)
+stopifnot(all(vapply(fits,converged,logical(1))))
+tab(data.frame(Model=c("M3","B2","C1","Y1"),
+               t(sapply(list(M3,B2,C1,Y1),random))))
+```
+
+**Convergence** means the optimizer met its stopping criteria. A **boundary estimate** lies at or near a limit of the allowed range. For example, variance averages squared deviations, so its lower limit is zero.
+
+If the group’s expected change is $-5$ points and one participant’s deviation is $+3$, their expected change is $-2$ points. SDpost measures the spread of these deviations. For burden, multiply SDpost by 100 to obtain score points.
+
+The correlation $\rho$ describes the direction and strength of the linear relationship between baseline and change. When both standard deviations are positive, the covariance matrix has determinant $\sigma_u^2\sigma_b^2(1-\rho^2)$. If $|\rho|=1$, the matrix is singular even with two positive variances. If either variance is zero, the correlation is undefined.
+
+## Step 12 · Fit each model in the bootstrap
+
+For cortisol, `glmmTMB` evaluates the Gamma likelihood and uses a Laplace approximation for the random effects. If a fit does not converge on its first attempt, the code retries with a larger iteration limit. For burden, `lme4` fits the Gaussian mixed model by maximum likelihood using BOBYQA. A converged fit can still be singular, so convergence and boundary status are recorded separately.
+
+\endgroup
+
+\newpage
+
+# Bootstrap · Do we need random Pre–Post slopes?
+
+## Step 13 · Hold predictors fixed and simulate under the null
+
+Test $H_0:\sigma_b^2=0$ against $H_1:\sigma_b^2>0$. For Question 2, retain both association terms. Simulate each dataset under the model without a random slope, refit both models and compute $T^*$. Under $H_0$, the variance lies on the boundary, so we use a simulated reference distribution in place of the usual $\chi^2$ approximation.
+
+```{r bootstrap}
+# Reuse complete cache files. Missing caches are generated and saved beside this QMD.
+if (!exists("params", inherits = TRUE)) params <- list()
+if (is.null(params$rebuild_bootstrap)) params$rebuild_bootstrap <- FALSE
+if (is.null(params$bootstrap_replicates)) params$bootstrap_replicates <- 999L
+models <- list(M3=list(M2,M3), B2=list(B1,B2),
+               C1=list(C0,C1), Y1=list(Y0,Y1))
+sources <- paste0("mused_modeling_20261213_",names(models),".csv")
+bootstrap_replicates <- as.integer(params$bootstrap_replicates)
+if (length(bootstrap_replicates) != 1L || is.na(bootstrap_replicates) ||
+    bootstrap_replicates < 1L) stop("bootstrap_replicates phải là số nguyên dương.")
+bootstrap_data <- list(C, B, P, P)
+bootstrap_response <- c("cortisol", "Y", "cortisol", "Y")
+```
+
+```{r replay}
+draws <- lapply(seq_along(models), function(i) {
+  parametric_slope_bootstrap(
+    null_model = models[[i]][[1]], alternative_model = models[[i]][[2]],
+    data = bootstrap_data[[i]], response = bootstrap_response[[i]],
+    B = bootstrap_replicates, seed = 2718L + i,
+    file = file.path(qmd_dir, sources[[i]]),
+    force = isTRUE(params$rebuild_bootstrap)
+  )
+})
+names(draws) <- names(models)
+bootstrap_summary <- bind_rows(lapply(seq_along(models), summarise_boot))
+paired_boot <- filter(bootstrap_summary, Model %in% c("C1", "Y1"))
+paired_slope_supported <- nrow(paired_boot) == 2L && all(paired_boot$p < .05)
+tab(bootstrap_summary)
+```
+
+Base and Slope count boundary fits among successful replicates without and with a random slope, respectively. The `s0` and `s2` indicators record singular fits for the null and slope models. Gamma boundary checks use a covariance eigenvalue tolerance of $10^{-3}$; Gaussian checks use `lme4::isSingular` with tolerance $10^{-4}$. Gamma optimizer stops are retained only when the likelihood is finite and the random-effects covariance is near its boundary. Other unsuccessful fits are retried once with a larger iteration limit, then counted as failed. Bootstrap CSVs are cached beside the QMD so later renders can reuse them.
+
+## Step 14 · Interpret bootstrap p-values and boundary counts
+
+$$p_{\mathrm{boot}}=\frac{1+\#\{T^*\ge T_{\mathrm{obs}}\}}{1+N_{\mathrm{successful}}}.$$
+
+With `r bootstrap_replicates` requested replicates, the smallest possible p-value is 1/(`r bootstrap_replicates` + 1) when every fit succeeds. The paired cortisol test gave p = `r sprintf("%.3f", paired_boot$p[paired_boot$Model == "C1"])`; the paired burden test gave p = `r sprintf("%.3f", paired_boot$p[paired_boot$Model == "Y1"])`. These results `r if (paired_slope_supported) "support a random Pre–Post slope for both paired outcomes" else "do not support random slopes for both paired outcomes at the 5% level"`. Failed fits are excluded from the simulated reference distribution and are reported in the Failed column. The paired Gamma analysis used `r sum(draws[[3]]$retry)` retry attempts. Boundary rates describe simulated model fits; they do not tell us how many participants share the same change.
+
+## Step 15 · Assess the effect on AIC and BIC
+
+Subtract the intercept-only random-effects model’s criterion from the random-slope model’s criterion. Adding two parameters gives $\Delta AIC=4-T$ and $\Delta BIC=2\ln(1570)-T$ for the paired sample. Negative differences favor the random slope.
+
+```{r criteria}
+comparison_draws <- bind_rows(Cortisol=draws[[3]],Burden=draws[[4]],.id="Response")
+if ("ok" %in% names(comparison_draws)) comparison_draws <- filter(comparison_draws, ok)
+comparison <- comparison_draws |>
+  filter(is.finite(T), !is.na(s2)) |>
+  group_by(Response,Boundary=as.logical(s2)) |>
+  summarise(N=n(),AIC=sum(T>4),BIC=sum(T>2*log(nrow(P))),.groups="drop")
+tab(comparison)
+```
+
+The last two columns count how often each criterion favors the random slope under the simpler data-generating model. A boundary fit can still improve the log-likelihood. Boundary counts require no adjustment to observed AIC or BIC. Assess prediction errors such as RMSE or MAE on held-out participants to evaluate performance for new people.
+
+\newpage
+
+# Interpreting the observed results
+
+## Step 16 · Separate individual change from association
+
+**Reading the bootstrap table.** When many fits reach the boundary, first check which model generated the data. Here we simulated under the null hypothesis of zero random-slope variance. Estimates near zero are therefore expected even when every optimization converges.
+
+**Example.** Equal log-likelihoods give $T=0$. In the paired sample, the random-slope model then has an AIC higher by 4 and a BIC higher by about 14.72. When the correlation approaches $\pm 1$ and both variances remain positive, the log-likelihood can still increase. A boundary estimate alone cannot determine which model a criterion favors.
+
+**Standard errors.** Near zero, a symmetric Wald interval for a variance can extend below zero. Use profile likelihood or appropriate simulations to assess variance uncertainty. For association coefficients, consider both confidence intervals and Holm-adjusted $p$-values.
+
+## Conclusions and limits of inference
+
+**Question 1.** The paired-sample bootstrap `r if (paired_slope_supported) "supports" else "does not provide clear evidence for"` participant variation in Pre–Post change. Let $\Delta_A$ and $\Delta_T$ denote the same person’s potential changes under music therapy plus TAU and TAU alone. The variance $\mathrm{Var}(\Delta_A-\Delta_T)$ depends on an unobserved covariance. We therefore cannot determine how much the individual causal effects vary.
+
+**Question 2.** Allowing individual changes improves model fit. The joint tests and Holm-adjusted Wald tests provide no clear evidence of an association at the 5% level. This analysis is exploratory.
+
+## References and reproducibility
+
+Sources include the MUSED data, `eda_mused.Rmd`, `eda_simplified.ipynb`, `R_Packages_Minimal_Code_GLMM.md`, GLMM slide 19 and LinearMixedEffectModels slides 21–24.
+
+The first render generates four parametric-bootstrap CSV files beside this QMD; later renders reuse them. Set `rebuild_bootstrap: true` to regenerate the simulations. Shared functions are in `scripts/mused_helpers.R`. The bootstrap runs in R using `glmmTMB` and `lme4`. Check model convergence and boundary status separately. The TMB version warning may appear if the installed `glmmTMB` and `TMB` builds differ.
